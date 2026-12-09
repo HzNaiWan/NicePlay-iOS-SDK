@@ -1,0 +1,53 @@
+# 示例应用的工程描述。仓库里不放 .xcodeproj，在 Mac 上用 XcodeGen 生成：
+#   brew install xcodegen && cd niceplay-ios/Demo && xcodegen && open NicePlayDemo.xcodeproj
+name: NicePlayDemo
+options:
+  bundleIdPrefix: com.niceplay
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  NicePlay:
+    path: ..
+targets:
+  NicePlayDemo:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: NicePlay
+        product: NicePlaySDK
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.niceplay.demo.ios
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Sources/Demo.entitlements
+        # 换成自己的开发团队后才能装到真机
+        DEVELOPMENT_TEAM: ""
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: NicePlay Demo
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # 下面是各渠道要求写在 Info.plist 里的配置，示例用的都是占位值，接入时换成自己的
+        # AdMob 应用 ID（这里是 Google 公开的测试 ID）
+        GADApplicationIdentifier: ca-app-pub-3940256099942544~1458002511
+        NSUserTrackingUsageDescription: This identifier will be used to deliver personalized ads to you.
+        # Facebook：应用编号、客户端令牌
+        FacebookAppID: "0000000000000000"
+        FacebookClientToken: "00000000000000000000000000000000"
+        FacebookDisplayName: NicePlay Demo
+        # TikTok：客户端 Key
+        TikTokClientKey: "aw0000000000000000"
+        LSApplicationQueriesSchemes: [fbapi, fb-messenger-share-api, tiktokopensdk, tiktoksharesdk, snssdk1180, snssdk1233]
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              # Google：iOS 客户端 ID 倒过来写
+              - com.googleusercontent.apps.000000000000-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+              # Facebook：fb + 应用编号
+              - fb0000000000000000
+              # TikTok：客户端 Key
+              - aw0000000000000000

@@ -1,0 +1,169 @@
+import AppTrackingTransparency
+import UIKit
+import UserMessagingPlatform
+
+/// 隐私合规。通过 `NicePlay.privacy` 使用。
+///
+/// 首次启动的顺序：先让玩家同意隐私政策（后台开了才有），再走 Google 的数据使用同意流程（按玩家所在地区决定是否弹窗），
+/// 然后是系统的“允许跟踪”询问（后台开了才有），之后才初始化广告和归因。SDK 在 `NicePlay.start` 里按这个顺序执行，
+/// 游戏通常只需要在设置界面提供“隐私设置”入口。
+@MainActor
+public final class NPPrivacy {
+    private let agreement: NPAgreement
+    private let debug: Bool
+    private let region: () -> String
+    var config = NPPrivacyConfig(json: nil)
+    /// 同意流程结束后的通知（包括玩家在“隐私设置”里改了选择），SDK 用它更新 Adjust。
+    var onConsentChanged: (() -> Void)?
+
+    /// 协议同意状态变了。参数表示是不是玩家刚同意了协议（false 是只改了推送同意）。SDK 用它记事件、同步给服务器。
+    var onAgreementChanged: ((Bool) -> Void)?
+
+    init(agreement: NPAgreement, debug: Bool, region: @escaping () -> String) {
+        self.agreement = agreement
+        self.debug = debug
+        self.region = region
+    }
+
+    /// 是否可以请求广告。没开同意流程时始终为 true。
+    public var canRequestAds: Bool { !config.consentEnabled || ConsentInformation.shared.canRequestAds }
+
+    /// 玩家所在地区是否要求提供“隐私设置”入口（欧盟、英国等）。为 true 时游戏的设置界面必须有一个按钮调用 `showPrivacyOptions`。
+    public var isPrivacyOptionsRequired: Bool {
+        config.consentEnabled && ConsentInformation.shared.privacyOptionsRequirementStatus == .required
+    }
+
+    /// 玩家是否已同意当前版本的隐私政策和用户协议。后台没要求时始终为 true。
+    /// 后台把协议版本号调高后，同意过旧版本的玩家这里会重新变成 false。
+    public var isAgreementAccepted: Bool { !agreement.needsPrompt(config, region: region()) }
+
+    /// 玩家是否同意接收活动推送。只有韩国条款页会征求；没征求过为 nil。
+    public var pushConsent: Bool? { agreement.pushConsent }
+
+    /// 玩家是否同意接收夜间（21:00 至次日 08:00）推送。没征求过为 nil。
+    public var nightPushConsent: Bool? { agreement.nightPushConsent }
+
+    /// 修改推送同意，给游戏设置界面里的开关用。传 nil 的那一项保持不变。
+    public func setPushConsent(_ pushConsent: Bool?, nightPushConsent: Bool?) {
+        agreement.setPushConsent(pushConsent, nightPushConsent: nightPushConsent)
+        onAgreementChanged?(false)
+    }
+
+    /// 玩家是否允许跟踪（系统的“允许跟踪”询问的结果）。
+    public var isTrackingAuthorized: Bool { ATTrackingManager.trackingAuthorizationStatus == .authorized }
+
+    /// 完整的首次启动流程。返回玩家是否同意了隐私政策；为 false 时游戏不应继续（SDK 不会登录、不会初始化广告）。
+    func runStartupFlow(from presenter: UIViewController?) async -> Bool {
+        guard await requestAgreement(from: presenter) else { return false }
+        await requestConsent(from: presenter)
+        await requestTracking()
+        return true
+    }
+
+    /// 让玩家同意隐私政策和用户协议。已同意过或后台没要求时直接返回 true。
+    public func requestAgreement(from presenter: UIViewController? = nil) async -> Bool {
+        if isAgreementAccepted { return true }
+        // 普通地区是“用户协议、隐私协议”两个入口；韩国是逐项勾选，两项必选，推送两项可选
+        let korean = agreement.usesKrTerms(config, region: region())
+        let result: NPTermsController.Result? = await withCheckedContinuation { continuation in
+            let page = NPTermsController(privacy: self, korean: korean, pushOn: agreement.pushConsent ?? false, nightPushOn: agreement.nightPushConsent ?? false) { continuation.resume(returning: $0) }
+            if !NPDialogs.present(page, from: presenter) { continuation.resume(returning: nil) }
+        }
+        guard let accepted = result else { return false }
+        if korean {
+            agreement.accept(version: config.agreementVersion, pushConsent: accepted.push, nightPushConsent: accepted.nightPush)
+        } else {
+            // 只有韩国条款页征求推送同意；其他地区不记录，保持“没征求过”
+            agreement.accept(version: config.agreementVersion)
+        }
+        onAgreementChanged?(true)
+        return true
+    }
+
+    /// 走 Google 的数据使用同意流程：需要时弹出同意表单，不需要时直接结束。任何失败都不阻塞游戏。
+    public func requestConsent(from presenter: UIViewController? = nil) async {
+        guard config.consentEnabled else { return }
+        let parameters = RequestParameters()
+        if debug { parameters.debugSettings = DebugSettings() }
+        // 网络很差时可能迟迟没有结果，最多等 8 秒就继续（表单已经显示出来时会一直等玩家操作），下次启动再试
+        let updated: Bool = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                do {
+                    try await ConsentInformation.shared.requestConsentInfoUpdate(with: parameters)
+                    return true
+                } catch {
+                    NPLog.d("Consent info: \(error.localizedDescription)")
+                    return false
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if updated {
+            do {
+                try await ConsentForm.loadAndPresentIfRequired(from: NPDialogs.top(from: presenter))
+            } catch {
+                NPLog.d("Consent form: \(error.localizedDescription)")
+            }
+        }
+        onConsentChanged?()
+    }
+
+    /// 系统的“允许跟踪”询问。只在后台开启、玩家还没回答过、并且游戏的 Info.plist 里写了用途说明时才弹。
+    public func requestTracking() async {
+        guard config.attEnabled, ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
+        guard Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") != nil else {
+            NPLog.w("NSUserTrackingUsageDescription is missing in Info.plist, skipping the tracking prompt")
+            return
+        }
+        // 应用不在前台时系统不会显示这个询问
+        await waitUntilActive()
+        _ = await ATTrackingManager.requestTrackingAuthorization()
+    }
+
+    /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
+    public func showPrivacyOptions(from presenter: UIViewController? = nil) async {
+        do {
+            try await ConsentForm.presentPrivacyOptionsForm(from: NPDialogs.top(from: presenter))
+        } catch {
+            NPLog.d("Privacy options: \(error.localizedDescription)")
+        }
+        onConsentChanged?()
+    }
+
+    var hasPrivacyPolicy: Bool { !config.privacyPolicyUrl.isEmpty }
+    var hasTerms: Bool { !config.termsUrl.isEmpty }
+
+    @discardableResult
+    public func openPrivacyPolicy() -> Bool { open(config.privacyPolicyUrl) }
+
+    @discardableResult
+    public func openTerms() -> Bool { open(config.termsUrl) }
+
+    /// 打开客服页面；没配页面但配了客服邮箱时打开邮件应用。
+    @discardableResult
+    public func openSupport() -> Bool {
+        if !config.supportUrl.isEmpty { return open(config.supportUrl) }
+        if !config.supportEmail.isEmpty { return open("mailto:" + config.supportEmail) }
+        return false
+    }
+
+    private func open(_ address: String) -> Bool {
+        guard !address.isEmpty, let url = URL(string: address), let scheme = url.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) else { return false }
+        UIApplication.shared.open(url)
+        return true
+    }
+
+    private func waitUntilActive() async {
+        // 先让出一小段时间：刚打开外部页面时应用还没来得及离开前台
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        while UIApplication.shared.applicationState != .active {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+    }
+}

@@ -1,0 +1,147 @@
+import Foundation
+
+public let npSDKVersion = "0.3.0"
+
+/// 接入一款游戏需要的参数。appKey 是客户端密钥；serverSecret 绝不能放进客户端。
+public struct NPConfig {
+    public var baseURL: String
+    public var appId: String
+    public var appKey: String
+    public var platform = "ios"
+    public var sdkVersion = npSDKVersion
+    public var deviceId = ""
+    public var country = ""
+    public var language = "en"
+
+    public init(baseURL: String, appId: String, appKey: String) {
+        precondition(baseURL.hasPrefix("https://") || baseURL.hasPrefix("http://"), "baseURL must start with http:// or https://")
+        precondition(!appId.isEmpty && !appKey.isEmpty, "appId and appKey are required")
+        self.baseURL = baseURL
+        self.appId = appId
+        self.appKey = appKey
+    }
+}
+
+/// 按 NICEPLAY 的规则签名并发送请求，把统一的响应外壳拆开。
+public final class NPClient: @unchecked Sendable {
+    public static let clientPrefix = "/sdk/client/v1"
+
+    public let config: NPConfig
+    private let transport: NPTransport
+    private let clock: NPClock
+    private let lock = NSLock()
+    private var _timeOffset: Int64 = 0
+    private var _token: String?
+    private var _onSessionRejected: ((NPError) -> Void)?
+
+    public init(config: NPConfig, transport: NPTransport = NPURLSessionTransport(), clock: @escaping NPClock = npSystemClock) {
+        self.config = config
+        self.transport = transport
+        self.clock = clock
+    }
+
+    /// 服务器时间减设备时间（毫秒），用来修正设备时间不准的问题。
+    public var timeOffsetMillis: Int64 {
+        get { lock.lock(); defer { lock.unlock() }; return _timeOffset }
+        set { lock.lock(); _timeOffset = newValue; lock.unlock() }
+    }
+
+    /// 当前登录令牌，由 `NPSessionManager` 维护。
+    public var token: String? {
+        get { lock.lock(); defer { lock.unlock() }; return _token }
+        set { lock.lock(); _token = newValue; lock.unlock() }
+    }
+
+    /// 带着令牌的请求被服务器以“令牌失效、账号被封、账号已注销”拒绝时调用。上层用它清掉登录状态并通知游戏。
+    public var onSessionRejected: ((NPError) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onSessionRejected }
+        set { lock.lock(); _onSessionRejected = newValue; lock.unlock() }
+    }
+
+    /// 服务器的当前时间（估算，毫秒）。
+    public func serverNow() -> Int64 { clock() + timeOffsetMillis }
+
+    /// 调用客户端接口。
+    /// - Parameter path: 接口前缀之后的部分，如 `/init`、`/pay/order/status?orderId=1`
+    /// - Returns: 响应里的 data：字典、数组、字符串、数字、布尔，或 nil
+    @discardableResult
+    public func call(_ method: String, _ path: String, body: [String: Any]? = nil, requireLogin: Bool = false) async throws -> Any? {
+        let currentToken = token
+        if requireLogin && (currentToken ?? "").isEmpty {
+            throw NPError(NPErrorCode.notLoggedIn, "Not logged in")
+        }
+        let first = await send(method, path, body, currentToken)
+        switch first.result {
+        case .success(let data):
+            return data
+        case .failure(let error):
+            // 设备时间不准时服务器返回 2003，响应里带着服务器时间，校正后重试一次。
+            guard error.code == NPErrorCode.serverTimestamp, first.serverTime > 0 else { throw error }
+            timeOffsetMillis = first.serverTime - clock()
+            return try await send(method, path, body, currentToken).result.get()
+        }
+    }
+
+    private func send(_ method: String, _ path: String, _ body: [String: Any]?, _ currentToken: String?) async -> (result: Result<Any?, NPError>, serverTime: Int64) {
+        let fullPath = NPClient.clientPrefix + path
+        var raw: Data?
+        if let body = body {
+            guard let encoded = try? JSONSerialization.data(withJSONObject: body) else {
+                return (.failure(NPError(NPErrorCode.badResponse, "Request body is not valid JSON")), 0)
+            }
+            raw = encoded
+        }
+        let timestamp = String(serverNow())
+        let nonce = NPClient.randomHex(16)
+        var headers: [String: String] = [
+            "X-NP-AppId": config.appId,
+            "X-NP-Timestamp": timestamp,
+            "X-NP-Nonce": nonce,
+            "X-NP-Sign": NPSigner.sign(method: method, path: fullPath, appId: config.appId, timestamp: timestamp, nonce: nonce, body: raw ?? Data(), key: config.appKey),
+            "X-NP-Platform": config.platform,
+            "X-NP-SdkVersion": config.sdkVersion,
+            "Accept-Language": config.language,
+            "Accept": "application/json",
+        ]
+        if !config.deviceId.isEmpty { headers["X-NP-DeviceId"] = config.deviceId }
+        if !config.country.isEmpty { headers["X-NP-Country"] = config.country }
+        if let currentToken = currentToken, !currentToken.isEmpty { headers["X-NP-Token"] = currentToken }
+        if raw != nil { headers["Content-Type"] = "application/json" }
+
+        var base = config.baseURL
+        while base.hasSuffix("/") { base.removeLast() }
+        let response: NPHTTPResponse
+        do {
+            response = try await transport.execute(NPHTTPRequest(method: method.uppercased(), url: base + fullPath, headers: headers, body: raw))
+        } catch {
+            return (.failure(NPError(NPErrorCode.network, String(describing: error))), 0)
+        }
+        guard let envelope = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any], let code = envelope["code"] as? Int else {
+            // 网关、负载均衡返回的错误页不是 JSON：5xx 和 429 按网络问题处理，可重试
+            if response.status >= 500 || response.status == 429 {
+                return (.failure(NPError(NPErrorCode.network, "HTTP \(response.status)")), 0)
+            }
+            return (.failure(NPError(NPErrorCode.badResponse, "HTTP \(response.status): unexpected response")), 0)
+        }
+        let serverTime = (envelope["timeMillis"] as? NSNumber)?.int64Value ?? 0
+        if code == 0 {
+            let data = envelope["data"]
+            return (.success(data is NSNull ? nil : data), serverTime)
+        }
+        // 负数是 SDK 本地错误码的范围（-2 是“玩家取消”）。服务器的通用异常恰好也用负数，
+        // 不能原样交给游戏，否则服务器出错会被当成玩家取消而没有任何提示
+        let error = code < 0
+            ? NPError(NPErrorCode.badResponse, "Server error \(code): \(envelope["message"] as? String ?? "")")
+            : NPError(code, envelope["message"] as? String ?? "Request failed")
+        if let currentToken = currentToken, !currentToken.isEmpty, currentToken == token,
+           code == NPErrorCode.serverTokenInvalid || code == NPErrorCode.serverBanned || code == NPErrorCode.serverAccountDeleted {
+            onSessionRejected?(error)
+        }
+        return (.failure(error), serverTime)
+    }
+
+    public static func randomHex(_ byteCount: Int) -> String {
+        var generator = SystemRandomNumberGenerator()
+        return NPSigner.hex((0..<byteCount).map { _ in UInt8.random(in: 0...255, using: &generator) })
+    }
+}

@@ -1,0 +1,597 @@
+import StoreKit
+import UIKit
+
+/// NICEPLAY SDK 的入口。
+///
+/// 接入顺序：
+/// 1. 应用启动时（`application(_:didFinishLaunchingWithOptions:)`）调用 `NicePlay.initialize`（很快，不联网）。
+/// 2. 游戏的第一个页面显示后调用 `start`：拉取配置、走隐私同意流程、初始化广告和归因。
+/// 3. `start` 成功后调用 `login`。
+///
+/// 所有接口都在主线程调用，异步接口用 async/await，失败抛 `NPError`。
+@MainActor
+public enum NicePlay {
+    private static let keyInit = "np.init"
+
+    private static var options: NicePlayOptions!
+    private static var store: NPDeviceStore!
+    private static var api: NPAPI!
+    private static var session: NPSessionManager!
+    private static var errors: NPErrorReporter!
+    private static var adPolicy: NPAdPolicy!
+    private static var agreement: NPAgreement!
+    private static var roles: NPRoleTracker!
+    /// 正在进行的 `start`。这期间调用的登录先等它结束
+    private static var startTask: Task<Void, Error>?
+    /// 上一次交给游戏的玩家，用来发现换了玩家
+    private static var lastUserId = ""
+    private static var initialized = false
+    private static var started = false
+    private static var observers: [NSObjectProtocol] = []
+
+    /// 支付
+    public private(set) static var pay: NPPay!
+    /// 广告
+    public private(set) static var ads: NPAds!
+    /// 隐私合规
+    public private(set) static var privacy: NPPrivacy!
+    /// 归因与事件
+    public private(set) static var analytics: NPAnalytics!
+
+    /// 服务器下发的配置（登录渠道、广告、隐私）。`start` 成功前是空配置或上次的缓存。
+    public private(set) static var initConfig = NPInitConfig(raw: [:])
+
+    /// 登录成功，或离线游客联网后补登录成功（此时 userId 可能从空变成真实 ID）。
+    /// `NPUser.loginReason` 说明这次登录是怎么来的（见 `NPLoginReason`）：只有 `switched` 表示换了玩家，游戏需要重新进服。
+    public static var onLogin: ((NPUser) -> Void)?
+    /// 当前玩家没变，但账号信息变了：绑定或解除了第三方账号、撤销了注销申请。游戏不需要重新进服，刷新账号界面即可。
+    public static var onBindingsChanged: ((NPUser) -> Void)?
+    /// 已退出登录：玩家主动退出、注销账号，或令牌失效、账号被封。游戏应回到登录界面。
+    public static var onLogout: (() -> Void)?
+
+    /// 当前登录的玩家，未登录为 nil。
+    public static var currentUser: NPUser? { initialized ? session.currentUser : nil }
+
+    /// 设备上的游客标识。离线游客还没有玩家 ID 时，游戏可以用它作为本地存档的键。
+    public static var guestId: String { initialized ? session.guestId : "" }
+
+    /// 应用启动时调用。只创建对象、读本地缓存，不联网、不弹窗。重复调用无效。
+    public static func initialize(_ options: NicePlayOptions, application: UIApplication? = nil, launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) {
+        guard !initialized else { return }
+        self.options = options
+        NPLog.debug = options.debug
+        let store = NPDeviceStore()
+        self.store = store
+        var config = NPConfig(baseURL: options.baseURL, appId: options.appId, appKey: options.appKey)
+        config.deviceId = NPDevice.vendorId
+        config.country = NPDevice.country
+        config.language = NPDevice.language
+        let client = NPClient(config: config)
+        let api = NPAPI(client: client)
+        self.api = api
+        session = NPSessionManager(api: api, store: store)
+        errors = NPErrorReporter(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
+        adPolicy = NPAdPolicy(store: store)
+        let agreement = NPAgreement(store: store)
+        self.agreement = agreement
+        roles = NPRoleTracker(api: api, store: store)
+        analytics = NPAnalytics(options: options)
+        privacy = NPPrivacy(agreement: agreement, debug: options.debug) { options.region.isEmpty ? NPDevice.country : options.region }
+        privacy.onConsentChanged = { analytics.sendConsentToAdjust() }
+        privacy.onAgreementChanged = { accepted in
+            if accepted { analytics.builtin(NPEvents.agreementAccepted, ["version": String(agreement.acceptedVersion)]) }
+            syncConsent()
+        }
+        ads = NPAds(api: api, policy: adPolicy, analytics: analytics, errors: errors) { session.currentUser?.userId ?? "" }
+        pay = NPPay(api: api, store: store, errors: errors,
+                    onEntitlements: { owned in
+                        let code = initConfig.ads.removeAdsProductCode
+                        if !code.isEmpty { ads.onAdsRemovedChanged(owned.contains(code)) }
+                    },
+                    onPaid: { order, product in
+                        analytics.trackPurchase(order, product)
+                        analytics.builtin(NPEvents.purchaseSuccess, ["product": order.productCode, "channel": order.payChannel, "order_id": order.orderId])
+                    },
+                    onEvent: { name, params in analytics.builtin(name, params) },
+                    lastRole: { roles.lastRole },
+                    guestPayBlocked: { !initConfig.privacy.guestPayEnabled && session.currentUser?.isGuest == true },
+                    onGuestPayBlocked: { presenter in Task { await promptBindForPay(from: presenter) } })
+        client.onSessionRejected = { error in
+            Task { @MainActor in onSessionRejected(error) }
+        }
+        // 上次的配置先用着，联网拿到新的再替换
+        if let cached = store.string(keyInit), let data = cached.data(using: .utf8),
+           let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            applyConfig(NPInitConfig(raw: raw))
+        }
+        initialized = true
+        NPAuthProviders.didFinishLaunching(application ?? UIApplication.shared, launchOptions)
+        pay.startObservingTransactions()
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in onForeground() }
+        })
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                // 向系统多要一点后台时间，把攒着的错误日志发出去
+                let task = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
+                await errors.flush()
+                UIApplication.shared.endBackgroundTask(task)
+            }
+        })
+    }
+
+    /// 在 `application(_:open:options:)` 里转发（用 SceneDelegate 的应用在 `scene(_:openURLContexts:)` 里转发）。
+    /// Google、Facebook、TikTok 登录完成后靠它回到游戏。
+    @discardableResult
+    public static func application(_ application: UIApplication? = nil, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        guard initialized else { return false }
+        return NPAuthProviders.open(url, application: application ?? UIApplication.shared, options: options)
+    }
+
+    /// 拉取配置并完成首次启动流程：隐私政策同意（后台开了才有）→ 数据使用同意（按地区）→“允许跟踪”询问（后台开了才有）→ 初始化广告和归因。
+    ///
+    /// 服务器连不上时用上一次缓存的配置继续；连缓存都没有（首次启动就没网）时用空配置继续，此时只能游客离线游玩。
+    /// - Throws: 服务器明确拒绝（密钥不对、游戏停用）时抛服务器错误码；玩家拒绝隐私政策时抛 `NPErrorCode.cancelled`，游戏应停在启动界面并允许再次调用。
+    @discardableResult
+    public static func start(from presenter: UIViewController? = nil) async throws -> NPInitConfig {
+        try checkInit()
+        // 重复调用时等同一次启动的结果，不重复弹窗
+        if let running = startTask {
+            try await running.value
+            return initConfig
+        }
+        let task = Task { @MainActor in try await runStart(from: presenter) }
+        startTask = task
+        defer { startTask = nil }
+        try await task.value
+        return initConfig
+    }
+
+    private static func runStart(from presenter: UIViewController?) async throws {
+        do {
+            let fresh = try await api.initConfig()
+            if let data = try? JSONSerialization.data(withJSONObject: fresh.raw) { store.set(keyInit, String(decoding: data, as: UTF8.self)) }
+            applyConfig(fresh)
+        } catch let error as NPError {
+            NPLog.d("init failed (\(error.code)), using cached config")
+            // 服务器明确拒绝是接入问题，直接告诉游戏。其余情况（连不上、被网络登录页拦截）都按没网处理，用缓存配置继续
+            if error.code > 0 { throw error }
+        }
+        guard await privacy.runStartupFlow(from: presenter) else { throw NPError(NPErrorCode.cancelled, "Privacy policy was declined") }
+        analytics.start()
+        if privacy.canRequestAds { ads.start() }
+        started = true
+    }
+
+    private static func applyConfig(_ fresh: NPInitConfig) {
+        initConfig = fresh
+        adPolicy.config = fresh.ads
+        privacy.config = fresh.privacy
+    }
+
+    // MARK: 登录
+
+    /// 登录。
+    ///
+    /// 1. 本地有登录状态：自动登录（连不上服务器时以离线状态继续）。
+    /// 2. 没有：`NicePlayOptions.autoGuestLogin` 为 true（默认）时直接以游客进入，之后可以在账号中心绑定第三方账号；
+    ///    为 false 时弹出登录方式选择。
+    ///
+    /// `start` 还在进行时调用不会失败：这次登录会等 `start` 成功后自动继续（`start` 失败则抛同样的错误）。
+    /// 返回的 `NPUser.loginReason` 说明这次登录是怎么来的，见 `NPLoginReason`。
+    /// 登录到的账号还在注销冷静期内时，SDK 会先问玩家要不要保留账号。
+    @discardableResult
+    public static func login(from presenter: UIViewController? = nil) async throws -> NPUser {
+        try checkInit()
+        if let running = startTask { try await running.value }
+        analytics.builtin(NPEvents.loginBegin)
+        do {
+            if let restored = try await session.autoLogin() { return await finishLogin(restored, from: presenter, interactive: true) }
+        } catch let error as NPError {
+            reportLogin("AUTO_\(error.code)", error)
+            await NPDialogs.toast(from: presenter, error)
+            return try await showLogin(from: presenter)
+        }
+        if options.autoGuestLogin || thirdPartyChannels().isEmpty { return try await loginGuest(from: presenter, interactive: true) }
+        return try await showLogin(from: presenter)
+    }
+
+    /// 弹出登录方式选择。
+    /// - Throws: 玩家关掉选择界面时抛 `NPErrorCode.cancelled`
+    @discardableResult
+    public static func showLogin(from presenter: UIViewController? = nil) async throws -> NPUser {
+        try checkInit()
+        while true {
+            let channels = thirdPartyChannels()
+            let picked: String? = await withCheckedContinuation { continuation in
+                let sheet = NPLoginController(channels: channels) { continuation.resume(returning: $0) }
+                if !NPDialogs.present(sheet, from: presenter) { continuation.resume(returning: nil) }
+            }
+            guard let authType = picked else { throw NPError(NPErrorCode.cancelled, "Cancelled") }
+            do {
+                return authType == NPAuthType.guest ? try await loginGuest(from: presenter, interactive: true) : try await login(with: authType, from: presenter)
+            } catch let error as NPError {
+                // 失败后回到选择界面，让玩家换一种方式
+                await NPDialogs.toast(from: presenter, error)
+            }
+        }
+    }
+
+    /// 游客登录。连不上服务器时返回离线游客（`NPUser.offline` 为 true），联网后 SDK 自动补登录并通过 `onLogin` 通知。
+    @discardableResult
+    public static func loginGuest() async throws -> NPUser {
+        try await loginGuest(from: nil, interactive: false)
+    }
+
+    private static func loginGuest(from presenter: UIViewController?, interactive: Bool) async throws -> NPUser {
+        try checkInit()
+        do {
+            return await finishLogin(try await session.loginGuest(), from: presenter, interactive: interactive)
+        } catch let error as NPError {
+            reportLogin("GUEST_\(error.code)", error)
+            throw error
+        }
+    }
+
+    /// 用指定的第三方渠道登录，不弹 SDK 的选择界面。`authType` 取 `NPAuthType` 里的值。
+    @discardableResult
+    public static func login(with authType: String, from presenter: UIViewController? = nil) async throws -> NPUser {
+        try checkInit()
+        let credential = try await authorize(authType, from: presenter)
+        do {
+            return await finishLogin(try await session.loginThird(credential), from: presenter, interactive: true)
+        } catch let error as NPError {
+            reportLogin("\(authType)_\(error.code)", error)
+            throw error
+        }
+    }
+
+    /// 给当前玩家绑定第三方账号（游客升级为正式账号）。
+    /// 这个第三方账号已经属于另一个玩家时，返回的 `bound` 为 false，游戏询问玩家后可以用 `switchTicket` 调 `switchAccount`。
+    /// 绑定成功后触发 `onBindingsChanged`（玩家没变，不触发 `onLogin`）。
+    public static func bind(_ authType: String, from presenter: UIViewController? = nil) async throws -> NPBindOutcome {
+        try checkInit()
+        let credential = try await authorize(authType, from: presenter)
+        do {
+            let result = try await session.bind(credential)
+            if !result.isConflict {
+                analytics.builtin(NPEvents.bind, ["method": authType])
+                notifyBindingsChanged()
+            }
+            return NPBindOutcome(bound: !result.isConflict, conflictUserId: result.conflictUserId, switchTicket: result.switchTicket)
+        } catch let error as NPError {
+            reportLogin("BIND_\(authType)_\(error.code)", error)
+            throw error
+        }
+    }
+
+    /// 绑定冲突后，玩家选择“切换到已有账号”时调用。成功后当前玩家变成那个已有账号，并触发 `onLogin`。
+    @discardableResult
+    public static func switchAccount(switchTicket: String) async throws -> NPUser {
+        try checkInit()
+        return await finishLogin(try await session.switchAccount(switchTicket: switchTicket), from: nil, interactive: false)
+    }
+
+    /// 解除当前玩家的一种第三方登录方式。账号唯一的登录方式不能解除（`NPErrorCode.serverLastAuth`）；游客身份跟着设备走，不提供解除。
+    /// 成功后触发 `onBindingsChanged`。
+    @discardableResult
+    public static func unbind(_ authType: String) async throws -> NPUser {
+        try checkInit()
+        let user = try await session.unbind(authType: authType)
+        notifyBindingsChanged()
+        return user
+    }
+
+    private static func notifyBindingsChanged() {
+        if let user = session.currentUser { onBindingsChanged?(user) }
+    }
+
+    /// 退出登录。没网也能退出。完成后触发 `onLogout`。
+    public static func logout() async {
+        guard initialized else { return }
+        await session.logout()
+        afterLogout()
+    }
+
+    /// 申请注销账号。调用前游戏（或 SDK 的账号中心）必须让玩家二次确认。
+    ///
+    /// 后台没配冷静期（`initConfig.privacy.deleteCoolingDays` 为 0）时立即生效且不可恢复，返回的 `deleted` 为 true。
+    /// 配了冷静期时账号进入待注销状态（`deleted` 为 false）：玩家在 `deleteAt` 之前重新登录可以用
+    /// `cancelAccountDeletion` 撤销，到期后自动注销。两种情况都会退出登录并触发 `onLogout`。
+    @discardableResult
+    public static func deleteAccount() async throws -> NPDeleteResult {
+        try checkInit()
+        let result = try await session.deleteAccount()
+        afterLogout()
+        return result
+    }
+
+    /// 撤销注销申请。只在 `NPUser.isDeletionPending` 为 true 时有意义。成功后触发 `onBindingsChanged`。
+    /// 用 SDK 自带登录流程（`login`、`showLogin`）的游戏不用自己调：登录到待注销的账号时 SDK 会询问玩家。
+    @discardableResult
+    public static func cancelAccountDeletion() async throws -> NPUser {
+        try checkInit()
+        let user = try await session.cancelDeleteAccount()
+        notifyBindingsChanged()
+        return user
+    }
+
+    /// 打开 SDK 自带的账号中心（界面上叫“通行证”）：显示玩家 ID、绑定和解绑第三方账号、切换账号、退出、注销、隐私设置、协议、客服。
+    /// 放在游戏设置界面的“账号”按钮上。登录状态变化通过 `onLogin`、`onLogout` 通知。
+    public static func showAccountCenter(from presenter: UIViewController? = nil) {
+        guard initialized, let user = session.currentUser else { return }
+        let bound = Set(user.binds.map { $0.authType })
+        let channels = thirdPartyChannels()
+        // 按账号实际绑定的数量算，包括这个平台上不显示的渠道
+        let linkedCount = user.binds.filter { $0.authType != NPAuthType.guest }.count
+        let hint: String
+        if user.offline {
+            hint = NPStrings.get("account_offline")
+        } else if linkedCount > 0 {
+            hint = NPStrings.get("pass_linked_count", String(linkedCount))
+        } else {
+            hint = NPStrings.get("pass_guest_hint")
+        }
+        let providers: [NPPassportController.Provider] = channels.map { type in
+            let name = NPStrings.channelName(type)
+            if bound.contains(type) {
+                // 还有别的登录方式时才给解绑入口；唯一的登录方式解绑了就再也登不上这个账号
+                guard user.binds.count > 1 && !user.offline else { return .init(authType: type, state: .linked, action: {}) }
+                return .init(authType: type, state: .unlink) {
+                    Task {
+                        guard await NPDialogs.confirm(from: presenter, title: NPStrings.get("account_unlink", name), message: NPStrings.get("account_unlink_confirm", name), confirmTitle: NPStrings.get("pass_unlink")) else { return }
+                        do {
+                            try await unbind(type)
+                            showAccountCenter(from: presenter)
+                        } catch let error as NPError {
+                            await NPDialogs.toast(from: presenter, error)
+                        } catch {}
+                    }
+                }
+            }
+            if user.offline { return .init(authType: type, state: .none, action: {}) }
+            return .init(authType: type, state: .link) { Task { await bindFromAccountCenter(type, from: presenter) } }
+        }
+        var manage: [NPPassportController.Row] = []
+        if !channels.isEmpty {
+            manage.append(.init(icon: "switch", title: NPStrings.get("account_switch"), style: .highlight) {
+                Task {
+                    guard (try? await showLogin(from: presenter)) != nil else { return }
+                    showAccountCenter(from: presenter)
+                }
+            })
+        }
+        manage.append(.init(icon: "logout", title: NPStrings.get("account_logout")) {
+            Task {
+                if user.isGuest, !(await NPDialogs.confirm(from: presenter, message: NPStrings.get("account_guest_logout_confirm"), confirmTitle: NPStrings.get("account_logout"))) { return }
+                await NPPassportController.close()
+                await logout()
+            }
+        })
+        let links = initConfig.privacy
+        if links.deleteAccountEnabled && !user.offline {
+            manage.append(.init(icon: "power", title: NPStrings.get("account_delete"), style: .danger) {
+                Task {
+                    let coolingDays = links.deleteCoolingDays
+                    let warning = coolingDays > 0 ? NPStrings.get("account_delete_cooling_confirm", String(coolingDays)) : NPStrings.get("account_delete_confirm")
+                    // 设计稿：注销的确认按钮不突出显示
+                    guard await NPDialogs.confirm(from: presenter, title: NPStrings.get("account_delete"), message: warning, confirmTitle: NPStrings.get("confirm"), primary: false) else { return }
+                    do {
+                        let result = try await deleteAccount()
+                        await NPPassportController.close()
+                        if !result.deleted {
+                            await NPDialogs.message(from: presenter, title: NPStrings.get("account_delete"), NPStrings.get("account_delete_scheduled", NPDevice.formatDate(result.deleteAt)))
+                        }
+                    } catch let error as NPError {
+                        await NPDialogs.toast(from: presenter, error)
+                    } catch {}
+                }
+            })
+        }
+        var more: [NPPassportController.Row] = []
+        if privacy.isPrivacyOptionsRequired {
+            more.append(.init(icon: "settings", title: NPStrings.get("privacy_settings")) { Task { await privacy.showPrivacyOptions(from: presenter) } })
+        }
+        if !links.termsUrl.isEmpty { more.append(.init(icon: "file", title: NPStrings.get("terms")) { _ = privacy.openTerms() }) }
+        if !links.privacyPolicyUrl.isEmpty { more.append(.init(icon: "shield", title: NPStrings.get("privacy_policy")) { _ = privacy.openPrivacyPolicy() }) }
+        if !links.supportUrl.isEmpty || !links.supportEmail.isEmpty { more.append(.init(icon: "support", title: NPStrings.get("support")) { _ = privacy.openSupport() }) }
+        NPPassportController.show(.init(userId: user.userId, linkedCount: linkedCount, hint: hint, providers: providers, manage: manage, more: more), from: presenter)
+    }
+
+    private static func bindFromAccountCenter(_ authType: String, from presenter: UIViewController?) async {
+        do {
+            let outcome = try await bind(authType, from: presenter)
+            if outcome.bound {
+                showAccountCenter(from: presenter)
+                return
+            }
+            guard await NPDialogs.confirm(from: presenter, message: NPStrings.get("bind_conflict", outcome.conflictUserId), confirmTitle: NPStrings.get("bind_switch")) else { return }
+            try await switchAccount(switchTicket: outcome.switchTicket)
+            showAccountCenter(from: presenter)
+        } catch let error as NPError {
+            await NPDialogs.toast(from: presenter, error)
+        } catch {}
+    }
+
+    private static func authorize(_ authType: String, from presenter: UIViewController?) async throws -> NPCredential {
+        guard let channel = initConfig.loginChannel(authType), NPAuthProviders.supported.contains(authType) else {
+            throw NPError(NPErrorCode.provider, "Login with \(authType) is not enabled")
+        }
+        // 通行证开着的时候从它上面弹登录，而不是从被它盖住的游戏页面
+        guard let presenter = NPDialogs.top(from: presenter) else { throw NPError(NPErrorCode.provider, "No view controller to present from") }
+        return try await NPAuthProviders.signIn(channel, from: presenter, options: options)
+    }
+
+    /// 后台开启、并且 iOS 上能用的第三方登录渠道，按后台返回的顺序。
+    private static func thirdPartyChannels() -> [String] {
+        initConfig.loginChannels.map { $0.channel }.filter { NPAuthProviders.supported.contains($0) }
+    }
+
+    /// 登录成功后的统一收尾。
+    /// 登录到的账号还在注销冷静期内、并且这次登录是玩家看着屏幕发起的（`interactive`）时，先问玩家要不要撤销，再把结果交给游戏。
+    @discardableResult
+    private static func finishLogin(_ user: NPUser, from presenter: UIViewController?, interactive: Bool) async -> NPUser {
+        var result = user
+        if user.isDeletionPending && !user.offline && interactive && (presenter ?? NPDialogs.topViewController()) != nil {
+            let keep = await NPDialogs.choice(from: presenter, title: NPStrings.get("account_delete"), message: NPStrings.get("deletion_pending_message", NPDevice.formatDate(user.deleteAt)),
+                                              positiveTitle: NPStrings.get("deletion_cancel"), negativeTitle: NPStrings.get("deletion_keep"))
+            if keep {
+                do {
+                    result = try await session.cancelDeleteAccount().with(loginReason: user.loginReason, newUser: user.newUser)
+                } catch let error as NPError {
+                    await NPDialogs.toast(from: presenter, error)
+                } catch {}
+            }
+        }
+        await deliverLogin(result)
+        return result
+    }
+
+    private static func deliverLogin(_ user: NPUser) async {
+        if !lastUserId.isEmpty && !user.userId.isEmpty && lastUserId != user.userId {
+            // 换了玩家：上一个玩家的角色不能带过来
+            await roles.clear()
+        }
+        if !user.userId.isEmpty { lastUserId = user.userId }
+        analytics.setUserId(user.userId.isEmpty ? nil : user.userId)
+        if !user.offline {
+            pay.onSessionReady()
+            syncConsent()
+            Task { await roles.flush() }
+            if user.loginReason != NPLoginReason.resync || user.newUser {
+                let params = ["method": user.authType, "reason": user.loginReason]
+                if user.newUser { analytics.builtin(NPEvents.register, params) }
+                analytics.builtin(NPEvents.login, params)
+            }
+        }
+        onLogin?(user)
+    }
+
+    /// 把协议和推送的同意记录同步给服务器留档。没登录、离线时什么都不做，下次登录再报。
+    private static func syncConsent() {
+        guard let user = session.currentUser, !user.offline else { return }
+        Task { await agreement.sync(api: api, userId: user.userId) }
+    }
+
+    /// 游客付款被后台关掉时，提示玩家先绑定账号，确认后打开账号中心。
+    private static func promptBindForPay(from presenter: UIViewController?) async {
+        guard await NPDialogs.confirm(from: presenter, title: NPStrings.get("account_title"), message: NPStrings.get("guest_pay_message"), confirmTitle: NPStrings.get("guest_pay_link")) else { return }
+        showAccountCenter(from: presenter)
+    }
+
+    private static func afterLogout() {
+        lastUserId = ""
+        Task { await roles.clear() }
+        analytics.setUserId(nil)
+        pay.onLogout()
+        NPAuthProviders.signOutProviders()
+        Task { await NPPassportController.close() }
+        onLogout?()
+    }
+
+    /// 任意接口发现令牌失效、账号被封或已注销。
+    private static func onSessionRejected(_ error: NPError) {
+        guard session.currentUser != nil else { return }
+        session.onTokenInvalid()
+        NPLog.d("Session rejected: \(error.code)")
+        afterLogout()
+    }
+
+    /// 应用回到前台：离线的补登录，补单，上报攒着的错误，补加载广告。
+    private static func onForeground() {
+        guard initialized else { return }
+        Task {
+            if let synced = await session.syncOffline() {
+                await finishLogin(synced, from: nil, interactive: false)
+            } else if session.currentUser?.offline == false {
+                _ = try? await pay.recoverPurchases()
+                await roles.flush()
+            }
+            await errors.flush()
+        }
+        if started { ads.preload() }
+    }
+
+    // MARK: 角色上报
+
+    /// 上报角色。在这些时机调用：创建角色（`NPRoleEvent.create`）、选好角色进入游戏（`NPRoleEvent.enter`）、
+    /// 角色升级（`NPRoleEvent.levelUp`）、退出游戏（`NPRoleEvent.exit`）。
+    ///
+    /// 上报的角色会出现在后台的玩家详情里；之后下单没填角色信息时，SDK 用最近一次上报的角色补上。
+    /// 没网或还是离线游客时不会失败：先记在本地，联网后补报。
+    /// - Throws: 参数不对（没有 `roleId`、事件名不认识）时抛错
+    public static func reportRole(_ event: String, role: NPRole) async throws {
+        try checkInit()
+        let online = session.currentUser?.offline == false
+        let first = try await roles.report(event: event, role: role, online: online)
+        var params = ["role_id": role.roleId]
+        if let serverId = role.serverId { params["server_id"] = serverId }
+        if let level = role.level { params["level"] = String(level) }
+        switch event {
+        case NPRoleEvent.create: analytics.builtin(NPEvents.roleCreate, params)
+        case NPRoleEvent.enter:
+            if first { analytics.builtin(NPEvents.firstEnterGame, params) }
+            analytics.builtin(NPEvents.enterGame, params)
+        case NPRoleEvent.levelUp: analytics.builtin(NPEvents.levelUp, params)
+        case NPRoleEvent.exit: analytics.builtin(NPEvents.exitGame, params)
+        default: break
+        }
+    }
+
+    // MARK: 系统功能
+
+    /// 打开系统里本应用的设置页（玩家关掉了通知等权限时，引导他去打开）。返回是否打开了。
+    @discardableResult
+    public static func openAppSettings() -> Bool {
+        guard let url = URL(string: UIApplication.openSettingsURLString), UIApplication.shared.canOpenURL(url) else { return false }
+        UIApplication.shared.open(url)
+        return true
+    }
+
+    /// 请玩家给游戏评分：弹出系统的评分窗口，玩家不用离开游戏。返回是否向系统发出了请求。
+    /// 弹不弹由系统决定（同一个玩家一年最多弹三次），所以不要把它绑在按钮上；建议放在玩家刚获得正面体验（通关、抽到好东西）之后。
+    @discardableResult
+    public static func requestReview() -> Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) else { return false }
+        if #available(iOS 16.0, *) {
+            AppStore.requestReview(in: scene)
+        } else {
+            SKStoreReviewController.requestReview(in: scene)
+        }
+        return true
+    }
+
+    // MARK: 公告、礼包码、错误上报
+
+    /// 当前要展示的公告，不要求登录。`popup` 为 true 的建议在登录后自动弹出。
+    public static func notices() async throws -> [NPNotice] {
+        try checkInit()
+        return try await api.notices(language: NPDevice.language)
+    }
+
+    /// 兑换礼包码并返回要发的道具。只给由客户端发道具的游戏用；
+    /// 有游戏服的游戏应把礼包码交给游戏服，由游戏服调 `/sdk/server/v1/gift/redeem`。
+    public static func redeemGift(code: String) async throws -> NPGiftResult {
+        try checkInit()
+        return try await api.redeemGift(code: code.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 上报一条游戏侧的错误到 NICEPLAY 后台的“错误日志”。不要包含令牌、支付凭据和玩家个人信息。
+    /// 崩溃由 Firebase Crashlytics 自动收集，不需要调这个。
+    public static func reportError(code: String, message: String, detail: String? = nil) {
+        guard initialized else { return }
+        errors.add(type: NPErrorReporter.LogType.other, code: code, message: message, detail: detail)
+    }
+
+    private static func reportLogin(_ code: String, _ error: NPError) {
+        if !error.isCancelled { analytics.builtin(NPEvents.loginFailed, ["code": code]) }
+        if error.isNetwork || error.isCancelled { return }
+        errors.add(type: NPErrorReporter.LogType.login, code: code, message: error.message)
+    }
+
+    private static func checkInit() throws {
+        if !initialized { throw NPError(NPErrorCode.notInitialized, "Call NicePlay.initialize first") }
+    }
+}

@@ -1,0 +1,166 @@
+import Foundation
+
+/// 管理登录状态：游客标识、令牌的保存与恢复、自动登录、离线游客。
+///
+/// 离线规则：服务器连不上时，游客登录和自动登录不会失败，而是返回 `offline` 为 true 的玩家，让游戏可以先进入；
+/// 之后调用 `syncOffline()`（SDK 在回到前台时会自动调）补上真正的登录。
+public final class NPSessionManager: @unchecked Sendable {
+    public static let keyGuestId = "np.guest_id"
+    public static let keyUser = "np.user"
+
+    private let api: NPAPI
+    private let store: NPStore
+    private let lock = NSLock()
+    private var _currentUser: NPUser?
+
+    public init(api: NPAPI, store: NPStore) {
+        self.api = api
+        self.store = store
+    }
+
+    public var currentUser: NPUser? {
+        lock.lock(); defer { lock.unlock() }
+        return _currentUser
+    }
+
+    /// 设备上的游客标识，首次读取时生成并保存。
+    public var guestId: String {
+        lock.lock(); defer { lock.unlock() }
+        if let saved = store.string(NPSessionManager.keyGuestId), saved.count >= 16 { return saved }
+        let id = NPClient.randomHex(16)
+        store.set(NPSessionManager.keyGuestId, id)
+        return id
+    }
+
+    /// 上次登录保存下来的玩家，没有则为 nil。不发请求。
+    public func cachedUser() -> NPUser? {
+        guard let text = store.string(NPSessionManager.keyUser), let data = text.data(using: .utf8),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let user = NPUser(json: json)
+        return user.userId.isEmpty || user.token.isEmpty ? nil : user
+    }
+
+    /// 启动时的自动登录。
+    /// - Returns: 登录后的玩家；本地没有登录状态或令牌已失效时返回 nil，此时应展示登录界面。服务器连不上时返回离线状态的玩家。
+    /// - Throws: 账号被封禁（2102）等需要告诉玩家的情况
+    public func autoLogin() async throws -> NPUser? {
+        guard let cached = cachedUser() else { return nil }
+        api.client.token = cached.token
+        do {
+            return save(try await api.loginToken().reason(NPLoginReason.auto))
+        } catch let error as NPError {
+            if error.isNetwork { return setCurrent(cached.with(offline: true, loginReason: NPLoginReason.auto)) }
+            if error.code == NPErrorCode.serverTokenInvalid || error.code == NPErrorCode.serverAccountDeleted {
+                clear()
+                return nil
+            }
+            if error.code == NPErrorCode.serverBanned { clear() }
+            throw error
+        }
+    }
+
+    /// 游客登录。服务器连不上时返回离线游客。
+    public func loginGuest() async throws -> NPUser {
+        let id = guestId
+        do {
+            return save(try await api.loginGuest(guestId: id))
+        } catch let error as NPError {
+            guard error.isNetwork else { throw error }
+            if let cached = cachedUser(), cached.authType == NPAuthType.guest { return setCurrent(cached.with(offline: true, loginReason: NPLoginReason.auto)) }
+            return setCurrent(NPUser(userId: "", token: "", expireAt: 0, authType: NPAuthType.guest, newUser: false,
+                                     binds: [NPBind(authType: NPAuthType.guest, nickname: "", avatar: "")], offline: true))
+        }
+    }
+
+    public func loginThird(_ credential: NPCredential) async throws -> NPUser { save(try await api.loginThird(credential)) }
+
+    /// 当前是离线状态时尝试补登录。
+    /// - Returns: 补登录成功后的玩家；当前不是离线状态、或仍然连不上时返回 nil
+    public func syncOffline() async -> NPUser? {
+        guard let user = currentUser, user.offline else { return nil }
+        do {
+            if !user.token.isEmpty {
+                api.client.token = user.token
+                return save(try await api.loginToken().reason(NPLoginReason.resync))
+            }
+            return save(try await api.loginGuest(guestId: guestId).reason(NPLoginReason.resync))
+        } catch {
+            if let error = error as? NPError,
+               error.code == NPErrorCode.serverTokenInvalid || error.code == NPErrorCode.serverAccountDeleted || error.code == NPErrorCode.serverBanned {
+                clear()
+            }
+            return nil
+        }
+    }
+
+    /// 给当前玩家绑定第三方账号。返回冲突时不改变登录状态，由调用方决定是否 `switchAccount`。
+    public func bind(_ credential: NPCredential) async throws -> NPBindResult {
+        let user = try requireOnline()
+        let result = try await api.bind(credential)
+        if !result.isConflict { _ = save(user.with(binds: result.binds)) }
+        return result
+    }
+
+    /// 解除一种第三方登录方式，返回更新后的玩家。唯一的登录方式不能解除（2112）
+    public func unbind(authType: String) async throws -> NPUser {
+        let user = try requireOnline()
+        return save(user.with(binds: try await api.unbind(authType: authType)))
+    }
+
+    public func switchAccount(switchTicket: String) async throws -> NPUser {
+        save(try await api.loginSwitch(switchTicket: switchTicket).reason(NPLoginReason.switched))
+    }
+
+    /// 退出登录。通知服务器失败也不影响本地退出。
+    public func logout() async {
+        if !(api.client.token ?? "").isEmpty { try? await api.logout() }
+        clear()
+    }
+
+    /// 申请注销。立即注销时本地登录状态和游客标识都清掉；进入冷静期时只退出登录，
+    /// 游客标识留着，这样玩家在到期前重新登录还能找回这个账号并撤销。
+    @discardableResult
+    public func deleteAccount() async throws -> NPDeleteResult {
+        _ = try requireOnline()
+        let result = try await api.deleteAccount()
+        clear()
+        // 正式注销后这台设备的游客标识也换掉，否则再点游客登录会被认成已注销的账号
+        if result.deleted { store.set(NPSessionManager.keyGuestId, nil) }
+        return result
+    }
+
+    /// 撤销注销申请（冷静期内）
+    public func cancelDeleteAccount() async throws -> NPUser {
+        let user = try requireOnline()
+        return save(user.with(binds: try await api.cancelDeleteAccount(), deleteAt: 0))
+    }
+
+    /// 服务器告知令牌失效（任意接口返回 2101 等）时调用，清掉本地登录状态。
+    public func onTokenInvalid() { clear() }
+
+    private func requireOnline() throws -> NPUser {
+        guard let user = currentUser else { throw NPError(NPErrorCode.notLoggedIn, "Not logged in") }
+        if user.offline { throw NPError(NPErrorCode.network, "Offline") }
+        return user
+    }
+
+    private func save(_ user: NPUser) -> NPUser {
+        if let data = try? JSONSerialization.data(withJSONObject: user.toJSON()) {
+            store.set(NPSessionManager.keyUser, String(decoding: data, as: UTF8.self))
+        }
+        api.client.token = user.token
+        return setCurrent(user)
+    }
+
+    @discardableResult
+    private func setCurrent(_ user: NPUser) -> NPUser {
+        lock.lock(); _currentUser = user; lock.unlock()
+        return user
+    }
+
+    private func clear() {
+        store.set(NPSessionManager.keyUser, nil)
+        api.client.token = nil
+        lock.lock(); _currentUser = nil; lock.unlock()
+    }
+}

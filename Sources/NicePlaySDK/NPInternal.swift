@@ -1,0 +1,155 @@
+import Foundation
+import Security
+import UIKit
+
+enum NPLog {
+    static var debug = false
+
+    static func d(_ message: @autoclosure () -> String) {
+        if debug { NSLog("[NicePlay] %@", message()) }
+    }
+
+    static func w(_ message: String) {
+        NSLog("[NicePlay] %@", message)
+    }
+}
+
+/// 本地存储。游客标识和登录状态放钥匙串：卸载重装后还在，游客不会因为重装丢号，令牌也不会进 iCloud 备份；
+/// 其余（配置缓存、广告计数）放 UserDefaults。
+final class NPDeviceStore: NPStore {
+    private static let secureKeys: Set<String> = [NPSessionManager.keyGuestId, NPSessionManager.keyUser]
+    private let defaults = NPDefaultsStore()
+    private let service = "com.niceplay.sdk"
+    private let lock = NSLock()
+    private var cache: [String: String] = [:]
+
+    func string(_ key: String) -> String? {
+        guard NPDeviceStore.secureKeys.contains(key) else { return defaults.string(key) }
+        lock.lock(); defer { lock.unlock() }
+        if let cached = cache[key] { return cached }
+        if let value = read(baseQuery(key)) {
+            cache[key] = value
+            return value
+        }
+        // 0.2.x 及更早的版本存在 com.runeplay.sdk 下、键以 rp. 开头。同一个应用升级上来时搬到新位置，
+        // 游客号和登录状态不会丢
+        let legacy = legacyQuery(key)
+        guard let old = read(legacy) else { return nil }
+        write(key, old)
+        _ = SecItemDelete(legacy as CFDictionary)
+        cache[key] = old
+        return old
+    }
+
+    private func read(_ base: [String: Any]) -> String? {
+        var query = base
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func set(_ key: String, _ value: String?) {
+        guard NPDeviceStore.secureKeys.contains(key) else {
+            defaults.set(key, value)
+            return
+        }
+        lock.lock(); defer { lock.unlock() }
+        cache[key] = value
+        _ = SecItemDelete(legacyQuery(key) as CFDictionary)
+        write(key, value)
+    }
+
+    private func write(_ key: String, _ value: String?) {
+        let query = baseQuery(key)
+        _ = SecItemDelete(query as CFDictionary)
+        guard let value = value else { return }
+        var attributes = query
+        attributes[kSecValueData as String] = Data(value.utf8)
+        // 设备重启后、首次解锁前的后台启动也能读到；不随备份迁移到别的设备
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        if status != errSecSuccess { NPLog.w("Keychain write failed: \(status)") }
+    }
+
+    private func legacyQuery(_ key: String) -> [String: Any] {
+        let account = key.hasPrefix("np.") ? "rp." + key.dropFirst(3) : key
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.runeplay.sdk", kSecAttrAccount as String: account]
+    }
+
+    private func baseQuery(_ key: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+    }
+}
+
+enum NPDevice {
+    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
+
+    static var model: String {
+        var info = utsname()
+        uname(&info)
+        return withUnsafePointer(to: &info.machine) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: Int(_SYS_NAMELEN)) { String(cString: $0) }
+        }
+    }
+
+    /// 设备标识只用于风控和排查，用系统给每个开发商单独生成的标识，不是广告标识。
+    @MainActor static var vendorId: String { UIDevice.current.identifierForVendor?.uuidString ?? "" }
+
+    static var language: String { Locale.preferredLanguages.first ?? "en" }
+
+    static var country: String {
+        if #available(iOS 16, *) { return Locale.current.region?.identifier ?? "" }
+        return Locale.current.regionCode ?? ""
+    }
+
+    static func formatDate(_ millis: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: Date(timeIntervalSince1970: Double(millis) / 1000))
+    }
+}
+
+/// SDK 界面文案，跟随系统语言，没有对应语言时用英文。
+enum NPStrings {
+    private static let table: [String: String] = {
+        for preferred in Locale.preferredLanguages {
+            let tag = preferred.lowercased()
+            let key: String
+            if tag.hasPrefix("zh") {
+                key = (tag.contains("hant") || tag.contains("-tw") || tag.contains("-hk") || tag.contains("-mo")) ? "zh-Hant" : "zh-Hans"
+            } else {
+                key = String(tag.prefix(2))
+            }
+            if let found = NPStringTable.all[key] { return found }
+        }
+        return NPStringTable.all["en"] ?? [:]
+    }()
+
+    static func get(_ key: String, _ args: String...) -> String {
+        var text = table[key] ?? NPStringTable.all["en"]?[key] ?? key
+        for (index, arg) in args.enumerated() { text = text.replacingOccurrences(of: "%\(index + 1)$@", with: arg) }
+        return text
+    }
+
+    static func channelName(_ authType: String) -> String {
+        switch authType {
+        case NPAuthType.google: return "Google"
+        case NPAuthType.facebook: return "Facebook"
+        case NPAuthType.tiktok: return "TikTok"
+        case NPAuthType.apple: return "Apple"
+        default: return authType
+        }
+    }
+
+    static func loginLabel(_ authType: String) -> String { get("login_" + authType.lowercased()) }
+
+    static func message(for error: NPError) -> String {
+        if error.isNetwork { return get("error_network") }
+        if error.code == NPErrorCode.serverBanned { return get("error_banned") }
+        if error.code == NPErrorCode.serverLastAuth { return get("error_last_auth") }
+        return get("error_generic", String(error.code))
+    }
+}

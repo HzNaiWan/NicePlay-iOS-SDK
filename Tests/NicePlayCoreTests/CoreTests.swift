@@ -1,0 +1,338 @@
+import XCTest
+@testable import NicePlayCore
+
+final class ClientTests: XCTestCase {
+    func testSignsEveryRequestAndSendsToken() async throws {
+        let transport = FakeTransport()
+        transport.ok("/user/profile", "{\"binds\":[{\"authType\":\"GOOGLE\"}]}")
+        let api = newAPI(transport)
+        api.client.token = "tok-9"
+        let binds = try await api.profileBinds()
+        XCTAssertEqual(binds.map { $0.authType }, ["GOOGLE"])
+        let h = transport.requests[0].headers
+        XCTAssertEqual(h["X-NP-Token"], "tok-9")
+        XCTAssertEqual(h["X-NP-Platform"], "ios")
+        XCTAssertEqual(h["X-NP-Sign"], NPSigner.sign(method: "GET", path: "/sdk/client/v1/user/profile", appId: "10001", timestamp: h["X-NP-Timestamp"]!, nonce: h["X-NP-Nonce"]!, body: Data(), key: "test-app-key"))
+        XCTAssertNil(transport.requests[0].body)
+    }
+
+    func testBodyIsSignedExactlyAsSent() async throws {
+        let transport = FakeTransport()
+        transport.ok("/login/guest", userJSON())
+        _ = try await newAPI(transport).loginGuest(guestId: "g-1234567890abcdef")
+        let request = transport.requests[0]
+        let h = request.headers
+        XCTAssertEqual(h["X-NP-Sign"], NPSigner.sign(method: "POST", path: "/sdk/client/v1/login/guest", appId: "10001", timestamp: h["X-NP-Timestamp"]!, nonce: h["X-NP-Nonce"]!, body: request.body!, key: "test-app-key"))
+        XCTAssertEqual(h["Content-Type"], "application/json")
+    }
+
+    func testRequireLoginFailsLocallyWithoutToken() async {
+        let transport = FakeTransport()
+        let error = await npError { _ = try await newAPI(transport).entitlements() }
+        XCTAssertEqual(error?.code, NPErrorCode.notLoggedIn)
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testCorrectsClockOnceWhenServerRejectsTimestamp() async throws {
+        let clock = FakeClock(1_000_000)
+        let transport = FakeTransport()
+        var calls = 0
+        transport.on("/init") { request in
+            calls += 1
+            if request.headers["X-NP-Timestamp"] == "5000000" {
+                return NPHTTPResponse(status: 200, body: Data("{\"code\":0,\"data\":{\"appId\":\"10001\",\"serverTime\":5000000},\"timeMillis\":5000000}".utf8))
+            }
+            return NPHTTPResponse(status: 200, body: Data("{\"code\":2003,\"message\":\"timestamp\",\"data\":null,\"timeMillis\":5000000}".utf8))
+        }
+        let api = newAPI(transport, clock: clock.clock)
+        let config = try await api.initConfig()
+        XCTAssertEqual(config.appId, "10001")
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(api.client.timeOffsetMillis, 4_000_000)
+    }
+
+    func testReportsRejectedSessionOnlyForRequestsThatCarriedTheCurrentToken() async {
+        let transport = FakeTransport()
+        transport.fail("/pay/entitlements", 2101); transport.fail("/login/switch", 2106); transport.fail("/init", 2101)
+        let api = newAPI(transport)
+        var rejected = [Int]()
+        api.client.onSessionRejected = { rejected.append($0.code) }
+        _ = await npError { _ = try await api.initConfig() }
+        api.client.token = "tok"
+        _ = await npError { _ = try await api.loginSwitch(switchTicket: "x") }
+        XCTAssertTrue(rejected.isEmpty)
+        _ = await npError { _ = try await api.entitlements() }
+        XCTAssertEqual(rejected, [2101])
+    }
+
+    func testNegativeServerCodeIsNotMistakenForLocalError() async {
+        let transport = FakeTransport()
+        transport.fail("/init", -2)
+        let error = await npError { _ = try await newAPI(transport).initConfig() }
+        XCTAssertEqual(error?.code, NPErrorCode.badResponse)
+        XCTAssertEqual(error?.isCancelled, false)
+    }
+
+    func testMapsTransportFailuresToNetworkErrors() async {
+        let transport = FakeTransport()
+        transport.on("/init") { _ in NPHTTPResponse(status: 502, body: Data("<html>bad gateway</html>".utf8)) }
+        var error = await npError { _ = try await newAPI(transport).initConfig() }
+        XCTAssertEqual(error?.isNetwork, true)
+        transport.offline = true
+        error = await npError { _ = try await newAPI(transport).initConfig() }
+        XCTAssertEqual(error?.isNetwork, true)
+        transport.offline = false
+        transport.on("/init") { _ in NPHTTPResponse(status: 200, body: Data("<html>captive portal</html>".utf8)) }
+        error = await npError { _ = try await newAPI(transport).initConfig() }
+        XCTAssertEqual(error?.code, NPErrorCode.badResponse)
+    }
+}
+
+final class SessionTests: XCTestCase {
+    private let transport = FakeTransport()
+    private let store = NPMemoryStore()
+    private func session() -> NPSessionManager { NPSessionManager(api: newAPI(transport), store: store) }
+
+    func testGuestIdIsStable() {
+        let id = session().guestId
+        XCTAssertEqual(id.count, 32)
+        XCTAssertEqual(session().guestId, id)
+    }
+
+    func testGuestLoginSavesSessionAndAutoLoginRestoresIt() async throws {
+        transport.ok("/login/guest", userJSON())
+        transport.ok("/login/token", userJSON(token: "tok-2"))
+        let first = try await session().loginGuest()
+        XCTAssertEqual(first.userId, "1001")
+        let user = try await session().autoLogin()
+        XCTAssertEqual(user?.token, "tok-2")
+        XCTAssertEqual(user?.offline, false)
+        XCTAssertEqual(transport.requests.last?.headers["X-NP-Token"], "tok-1")
+    }
+
+    func testAutoLoginWithoutSavedSessionReturnsNil() async throws {
+        let user = try await session().autoLogin()
+        XCTAssertNil(user)
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testExpiredTokenClearsSession() async throws {
+        transport.ok("/login/guest", userJSON())
+        _ = try await session().loginGuest()
+        transport.fail("/login/token", 2101)
+        let next = session()
+        let user = try await next.autoLogin()
+        XCTAssertNil(user)
+        XCTAssertNil(next.cachedUser())
+    }
+
+    func testBannedAccountIsReported() async throws {
+        transport.ok("/login/guest", userJSON())
+        _ = try await session().loginGuest()
+        transport.fail("/login/token", 2102)
+        let s = session()
+        let error = await npError { _ = try await s.autoLogin() }
+        XCTAssertEqual(error?.code, 2102)
+    }
+
+    func testFirstLaunchOfflineGivesOfflineGuestThenSyncs() async throws {
+        transport.offline = true
+        let s = session()
+        let offline = try await s.loginGuest()
+        XCTAssertTrue(offline.offline)
+        XCTAssertEqual(offline.userId, "")
+        var synced = await s.syncOffline()
+        XCTAssertNil(synced)
+        transport.offline = false
+        transport.ok("/login/guest", userJSON())
+        synced = await s.syncOffline()
+        XCTAssertEqual(synced?.offline, false)
+        XCTAssertEqual(s.currentUser?.userId, "1001")
+        synced = await s.syncOffline()
+        XCTAssertNil(synced)
+    }
+
+    func testReturningPlayerOfflineKeepsIdentity() async throws {
+        transport.ok("/login/guest", userJSON())
+        _ = try await session().loginGuest()
+        transport.offline = true
+        let s = session()
+        let user = try await s.autoLogin()
+        XCTAssertEqual(user?.offline, true)
+        XCTAssertEqual(user?.userId, "1001")
+        transport.offline = false
+        transport.ok("/login/token", userJSON(token: "tok-3"))
+        let synced = await s.syncOffline()
+        XCTAssertEqual(synced?.token, "tok-3")
+    }
+
+    func testBindConflictKeepsCurrentAccountUntilSwitch() async throws {
+        transport.ok("/login/guest", userJSON())
+        transport.ok("/bind", "{\"status\":\"CONFLICT\",\"switchTicket\":\"st-1\",\"conflictUserId\":\"2002\"}")
+        transport.ok("/login/switch", userJSON(userId: "2002", token: "tok-b", authType: "APPLE"))
+        let s = session()
+        _ = try await s.loginGuest()
+        let result = try await s.bind(NPCredential(authType: NPAuthType.apple, idToken: "id"))
+        XCTAssertTrue(result.isConflict)
+        XCTAssertEqual(s.currentUser?.userId, "1001")
+        let switched = try await s.switchAccount(switchTicket: result.switchTicket)
+        XCTAssertEqual(switched.userId, "2002")
+        XCTAssertEqual(s.cachedUser()?.token, "tok-b")
+    }
+
+    func testBindSuccessUpdatesBinds() async throws {
+        transport.ok("/login/guest", userJSON())
+        transport.ok("/bind", "{\"status\":\"BOUND\",\"binds\":[{\"authType\":\"GUEST\"},{\"authType\":\"APPLE\"}]}")
+        let s = session()
+        let guest = try await s.loginGuest()
+        XCTAssertTrue(guest.isGuest)
+        _ = try await s.bind(NPCredential(authType: NPAuthType.apple, idToken: "id", nonce: "n"))
+        XCTAssertEqual(s.currentUser?.isGuest, false)
+        let sent = try JSONSerialization.jsonObject(with: transport.requests.last!.body!) as? [String: Any]
+        XCTAssertEqual(sent?["idToken"] as? String, "id")
+        XCTAssertEqual(sent?["nonce"] as? String, "n")
+    }
+
+    func testLogoutWorksOfflineAndDeleteResetsGuestId() async throws {
+        transport.ok("/login/guest", userJSON())
+        transport.ok("/account/delete", "true")
+        let s = session()
+        _ = try await s.loginGuest()
+        let guestId = s.guestId
+        transport.offline = true
+        await s.logout()
+        XCTAssertNil(s.currentUser)
+        XCTAssertNil(s.cachedUser())
+        transport.offline = false
+        _ = try await s.loginGuest()
+        try await s.deleteAccount()
+        XCTAssertNil(s.currentUser)
+        XCTAssertNotEqual(s.guestId, guestId)
+    }
+}
+
+final class AdPolicyTests: XCTestCase {
+    private let clock = FakeClock()
+    private let store = NPMemoryStore()
+    private let base = "\"enabled\":true,\"rewardedUnitId\":\"r\",\"interstitialUnitId\":\"i\""
+
+    private func policy(_ json: String) -> NPAdPolicy {
+        let p = NPAdPolicy(store: store, clock: clock.clock, timeZone: TimeZone(identifier: "UTC")!)
+        p.config = NPAdsConfig(json: try! JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        return p
+    }
+
+    func testDisabledOrMissingConfigBlocks() {
+        XCTAssertEqual(NPAdPolicy(store: store, clock: clock.clock).checkInterstitial(), .disabled)
+        XCTAssertEqual(policy("{\"enabled\":false}").checkRewarded(), .disabled)
+        XCTAssertEqual(policy("{\"enabled\":true,\"rewardedUnitId\":\"r\"}").checkInterstitial(), .disabled)
+    }
+
+    func testZeroMeansNoLimit() {
+        let p = policy("{\(base)}")
+        for _ in 0..<50 {
+            XCTAssertNil(p.checkInterstitial()); p.recordInterstitialShown()
+            XCTAssertNil(p.checkRewarded()); p.recordRewardedShown()
+        }
+    }
+
+    func testEarlyLevelAndFirstMinutesProtection() {
+        let p = policy("{\(base),\"interstitialProtectLevel\":5,\"interstitialProtectMinutes\":10}")
+        XCTAssertEqual(p.checkInterstitial(), .protectLevel)
+        p.passedLevel = 4
+        XCTAssertEqual(p.checkInterstitial(), .protectLevel)
+        p.passedLevel = 5
+        XCTAssertEqual(p.checkInterstitial(), .protectTime)
+        clock.advance(seconds: 599)
+        XCTAssertEqual(p.checkInterstitial(), .protectTime)
+        clock.advance(seconds: 1)
+        XCTAssertNil(p.checkInterstitial())
+        XCTAssertNil(p.checkRewarded())
+    }
+
+    func testIntervalAndAfterRewarded() {
+        let p = policy("{\(base),\"interstitialIntervalSeconds\":90,\"interstitialAfterRewardedSeconds\":30}")
+        XCTAssertNil(p.checkInterstitial())
+        p.recordInterstitialShown()
+        clock.advance(seconds: 89)
+        XCTAssertEqual(p.checkInterstitial(), .interval)
+        clock.advance(seconds: 1)
+        XCTAssertNil(p.checkInterstitial())
+        p.recordRewardedShown()
+        clock.advance(seconds: 29)
+        XCTAssertEqual(p.checkInterstitial(), .afterRewarded)
+        clock.advance(seconds: 1)
+        XCTAssertNil(p.checkInterstitial())
+    }
+
+    func testClockSetBackDoesNotBypassInterval() {
+        let p = policy("{\(base),\"interstitialIntervalSeconds\":90}")
+        p.recordInterstitialShown()
+        clock.advance(seconds: -3600)
+        XCTAssertEqual(p.checkInterstitial(), .interval)
+    }
+
+    func testDailyCapsResetNextDay() {
+        let p = policy("{\(base),\"interstitialDailyCap\":2,\"rewardedDailyCap\":1,\"rewardedCooldownSeconds\":60}")
+        p.recordInterstitialShown(); p.recordInterstitialShown()
+        XCTAssertEqual(p.checkInterstitial(), .dailyCap)
+        p.recordRewardedShown()
+        XCTAssertEqual(p.checkRewarded(), .dailyCap)
+        clock.advance(seconds: 86_400)
+        XCTAssertNil(p.checkInterstitial())
+        XCTAssertNil(p.checkRewarded())
+    }
+
+    func testRewardedCooldown() {
+        let p = policy("{\(base),\"rewardedCooldownSeconds\":60}")
+        p.recordRewardedShown()
+        clock.advance(seconds: 59)
+        XCTAssertEqual(p.checkRewarded(), .cooldown)
+        clock.advance(seconds: 1)
+        XCTAssertNil(p.checkRewarded())
+    }
+
+    func testRemoveAdsStopsInterstitialsOnly() {
+        let p = policy("{\(base)}")
+        p.adsRemoved = true
+        XCTAssertEqual(p.checkInterstitial(), .removed)
+        XCTAssertNil(p.checkRewarded())
+        XCTAssertTrue(NPAdPolicy(store: store, clock: clock.clock).adsRemoved)
+    }
+}
+
+final class RulesAndReporterTests: XCTestCase {
+    func testOnlyInvalidPurchasesAreGivenUp() {
+        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2204, "")), .giveUp)
+        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2206, "")), .giveUp)
+        for code in [2205, 2207, 2101, NPErrorCode.network, NPErrorCode.badResponse, 1500] {
+            XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(code, "")), .retryLater, "code \(code)")
+        }
+    }
+
+    func testReporterBatchesTruncatesAndNeverThrows() async {
+        let transport = FakeTransport()
+        var bodies = [[String: Any]]()
+        transport.on("/log/error") { request in
+            bodies.append((try? JSONSerialization.jsonObject(with: request.body!)) as? [String: Any] ?? [:])
+            return NPHTTPResponse(status: 200, body: Data("{\"code\":0,\"data\":true}".utf8))
+        }
+        let reporter = NPErrorReporter(api: newAPI(transport), appVersion: "1.0", deviceModel: "iPhone", osVersion: "18")
+        for i in 0..<25 { reporter.add(type: NPErrorReporter.LogType.pay, code: "E\(i)", message: String(repeating: "m", count: 600), detail: String(repeating: "d", count: 5000)) }
+        await reporter.flush()
+        let logs = bodies[0]["logs"] as? [[String: Any]] ?? []
+        XCTAssertEqual(logs.count, 20)
+        XCTAssertEqual((logs[0]["message"] as? String)?.count, 500)
+        XCTAssertEqual((logs[0]["detail"] as? String)?.count, 4000)
+        XCTAssertEqual(reporter.pendingCount, 5)
+        transport.offline = true
+        await reporter.flush()
+        XCTAssertEqual(reporter.pendingCount, 5)
+        transport.offline = false
+        transport.fail("/log/error", 1500)
+        await reporter.flush()
+        XCTAssertEqual(reporter.pendingCount, 0)
+        for _ in 0..<150 { reporter.add(type: NPErrorReporter.LogType.ad, code: "X", message: nil) }
+        XCTAssertEqual(reporter.pendingCount, NPErrorReporter.maxQueue)
+    }
+}
