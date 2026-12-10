@@ -1,6 +1,6 @@
 import Foundation
 
-public let npSDKVersion = "0.3.0"
+public let npSDKVersion = "0.3.1"
 
 /// 接入一款游戏需要的参数。appKey 是客户端密钥；serverSecret 绝不能放进客户端。
 public struct NPConfig {
