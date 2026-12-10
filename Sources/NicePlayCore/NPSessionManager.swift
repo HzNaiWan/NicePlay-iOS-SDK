@@ -144,7 +144,8 @@ public final class NPSessionManager: @unchecked Sendable {
         return user
     }
 
-    private func save(_ user: NPUser) -> NPUser {
+    private func save(_ loggedIn: NPUser) -> NPUser {
+        let user = markSwitch(loggedIn)
         if let data = try? JSONSerialization.data(withJSONObject: user.toJSON()) {
             store.set(NPSessionManager.keyUser, String(decoding: data, as: UTF8.self))
         }
@@ -153,6 +154,14 @@ public final class NPSessionManager: @unchecked Sendable {
     }
 
     @discardableResult
+    /// 这次运行里已经有一个玩家，新登录的是另一个玩家（账号中心里换号等）：来由统一记为 SWITCH，
+    /// 游戏只看 `NPLoginReason.switched` 就知道要重新进服，不用自己比较玩家 ID。
+    private func markSwitch(_ user: NPUser) -> NPUser {
+        let previous = currentUser?.userId ?? ""
+        let changed = !previous.isEmpty && !user.userId.isEmpty && previous != user.userId
+        return changed && user.loginReason == NPLoginReason.login ? user.reason(NPLoginReason.switched) : user
+    }
+
     private func setCurrent(_ user: NPUser) -> NPUser {
         lock.lock(); _currentUser = user; lock.unlock()
         return user

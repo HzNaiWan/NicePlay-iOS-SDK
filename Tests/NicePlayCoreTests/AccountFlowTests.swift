@@ -41,6 +41,23 @@ final class AccountFlowTests: XCTestCase {
         XCTAssertEqual(switched.loginReason, NPLoginReason.switched)
     }
 
+    func testLoggingInAsAnotherPlayerIsReportedAsSwitch() async throws {
+        transport.ok("/login/guest", userJSON())
+        transport.ok("/login/third", userJSON(userId: "2002", token: "tok-b", authType: "APPLE"))
+        let s = session()
+        _ = try await s.loginGuest()
+        // 账号中心里换号：已经有玩家时登录到了另一个玩家
+        let other = try await s.loginThird(NPCredential(authType: NPAuthType.apple, idToken: "id"))
+        XCTAssertEqual(other.loginReason, NPLoginReason.switched)
+        // 同一个玩家再登录一次不算换人
+        let again = try await s.loginThird(NPCredential(authType: NPAuthType.apple, idToken: "id"))
+        XCTAssertEqual(again.loginReason, NPLoginReason.login)
+        // 退出后再登录是一次普通登录
+        await s.logout()
+        let guest = try await s.loginGuest()
+        XCTAssertEqual(guest.loginReason, NPLoginReason.login)
+    }
+
     func testUnbindUpdatesBindsAndKeepsPlayer() async throws {
         transport.ok("/login/guest", "{\"userId\":\"1001\",\"token\":\"tok-1\",\"expireAt\":1900000000000,\"authType\":\"GUEST\",\"newUser\":false,\"binds\":[{\"authType\":\"GUEST\"},{\"authType\":\"APPLE\"}]}")
         transport.ok("/unbind", "{\"binds\":[{\"authType\":\"GUEST\"}]}")
