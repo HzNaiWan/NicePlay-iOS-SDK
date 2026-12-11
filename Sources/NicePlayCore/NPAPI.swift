@@ -86,6 +86,13 @@ public final class NPAPI: @unchecked Sendable {
         try await client.call("POST", "/log/error", body: ["appVersion": appVersion, "deviceModel": deviceModel, "osVersion": osVersion, "logs": logs])
     }
 
+    /// 这个玩家或设备要不要上传详细日志：`{"verbose": true, "expireAt": 毫秒时间戳}`。
+    public func logPolicy() async throws -> [String: Any] { try object(await client.call("GET", "/log/policy")) }
+
+    public func uploadLogs(appVersion: String, deviceModel: String, osVersion: String, logs: [[String: Any]]) async throws {
+        try await client.call("POST", "/log/batch", body: ["appVersion": appVersion, "deviceModel": deviceModel, "osVersion": osVersion, "logs": logs])
+    }
+
     // MARK: 公告、礼包码
     public func notices(language: String) async throws -> [NPNotice] { (try await client.call("GET", "/notice/list?lang=" + enc(language)) as? [JSON] ?? []).map { NPNotice(json: $0) } }
 

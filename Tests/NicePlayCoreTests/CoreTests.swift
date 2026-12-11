@@ -318,7 +318,7 @@ final class RulesAndReporterTests: XCTestCase {
             return NPHTTPResponse(status: 200, body: Data("{\"code\":0,\"data\":true}".utf8))
         }
         let reporter = NPErrorReporter(api: newAPI(transport), appVersion: "1.0", deviceModel: "iPhone", osVersion: "18")
-        for i in 0..<25 { reporter.add(type: NPErrorReporter.LogType.pay, code: "E\(i)", message: String(repeating: "m", count: 600), detail: String(repeating: "d", count: 5000)) }
+        for i in 0..<25 { reporter.add(type: NPErrorReporter.LogType.pay, code: "E\(i)", message: String(repeating: "m ", count: 300), detail: String(repeating: "d ", count: 2500)) }
         await reporter.flush()
         let logs = bodies[0]["logs"] as? [[String: Any]] ?? []
         XCTAssertEqual(logs.count, 20)
@@ -334,5 +334,73 @@ final class RulesAndReporterTests: XCTestCase {
         XCTAssertEqual(reporter.pendingCount, 0)
         for _ in 0..<150 { reporter.add(type: NPErrorReporter.LogType.ad, code: "X", message: nil) }
         XCTAssertEqual(reporter.pendingCount, NPErrorReporter.maxQueue)
+    }
+}
+
+final class RedactorTests: XCTestCase {
+    func testMasksCredentialsAndKeepsOrdinaryText() {
+        let plain = "API POST /login/guest failed: 2001 Invalid signature; product=gem_60 order 1234567890123456789"
+        XCTAssertEqual(NPRedactor.redact(plain), plain)
+        XCTAssertEqual(NPRedactor.redact(nil), "")
+        XCTAssertEqual(NPRedactor.redact("token=abc123 user=5"), "token=*** user=5")
+        XCTAssertEqual(NPRedactor.redact("X-NP-Token: 9f8e7d6c5b4a"), "X-NP-Token: ***")
+        XCTAssertEqual(NPRedactor.redact("{\"purchaseToken\":\"opaque.value-1\",\"productId\":\"gem_60\"}"), "{\"purchaseToken\":***,\"productId\":\"gem_60\"}")
+        XCTAssertEqual(NPRedactor.redact("appKey=k3y&appId=np10004"), "appKey=***&appId=np10004")
+        XCTAssertEqual(NPRedactor.redact("Authorization: Bearer abcdefgh12345678"), "Authorization: ***")
+        XCTAssertEqual(NPRedactor.redact("header Bearer abcdefgh12345678"), "header Bearer ***")
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        XCTAssertEqual(NPRedactor.redact("got \(jwt) from provider"), "got *** from provider")
+        XCTAssertEqual(NPRedactor.redact("receipt " + String(repeating: "A", count: 120)), "receipt ***")
+        XCTAssertEqual(NPRedactor.redact("account someone@example.com not found"), "account s***@example.com not found")
+    }
+}
+
+final class LogUploaderTests: XCTestCase {
+    func testUploadsOnlyWhenServerTurnsItOn() async {
+        let transport = FakeTransport()
+        let clock = FakeClock()
+        var bodies = [[String: Any]]()
+        transport.on("/log/batch") { request in
+            if let body = request.body, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { bodies.append(json) }
+            return NPHTTPResponse(status: 200, body: Data("{\"code\":0,\"data\":null}".utf8))
+        }
+        transport.ok("/log/policy", "{\"verbose\":false,\"expireAt\":0}")
+        let uploader = NPLogUploader(api: newAPI(transport, clock: clock.clock), appVersion: "1.0", deviceModel: "iPhone", osVersion: "18")
+        // 没开：不留、不传
+        let off = await uploader.refreshPolicy()
+        XCTAssertFalse(off)
+        uploader.add(level: "INFO", message: "init")
+        await uploader.flush()
+        XCTAssertEqual(uploader.pendingCount, 0)
+        XCTAssertEqual(bodies.count, 0)
+        // 后台点名之后：攒着分批传，内容先脱敏
+        transport.ok("/log/policy", "{\"verbose\":true,\"expireAt\":\(clock.time + 3_600_000)}")
+        let on = await uploader.refreshPolicy()
+        XCTAssertTrue(on)
+        uploader.add(level: "WARN", message: "login failed token=abc123")
+        for i in 0..<120 { uploader.add(level: "DEBUG", message: "line \(i)") }
+        await uploader.flush()
+        XCTAssertEqual(bodies.count, 2)
+        let first = bodies[0]["logs"] as? [[String: Any]] ?? []
+        XCTAssertEqual(first.count, 100)
+        XCTAssertEqual((bodies[1]["logs"] as? [[String: Any]])?.count, 21)
+        XCTAssertEqual(first[0]["level"] as? String, "WARN")
+        XCTAssertEqual(first[0]["message"] as? String, "login failed token=***")
+        XCTAssertEqual(bodies[0]["deviceModel"] as? String, "iPhone")
+        // 没网：留着等下次；策略问不到时保持原样
+        transport.offline = true
+        uploader.add(level: "INFO", message: "offline line")
+        await uploader.flush()
+        XCTAssertEqual(uploader.pendingCount, 1)
+        let still = await uploader.refreshPolicy()
+        XCTAssertTrue(still)
+        transport.offline = false
+        // 后台关掉或到期：清空，不再收
+        transport.ok("/log/policy", "{\"verbose\":true,\"expireAt\":\(clock.time - 1000)}")
+        let expired = await uploader.refreshPolicy()
+        XCTAssertFalse(expired)
+        XCTAssertEqual(uploader.pendingCount, 0)
+        uploader.add(level: "INFO", message: "ignored")
+        XCTAssertEqual(uploader.pendingCount, 0)
     }
 }

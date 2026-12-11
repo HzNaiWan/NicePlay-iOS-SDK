@@ -27,6 +27,7 @@ public final class NPPay {
     private var updatesTask: Task<Void, Never>?
     /// 正在走购买流程的交易由购买流程自己提交，后台监听不重复提交
     private var inFlight: Set<UInt64> = []
+    private var reportedMissing = ""
 
     init(api: NPAPI, store: NPStore, errors: NPErrorReporter, onEntitlements: @escaping (Set<String>) -> Void, onPaid: @escaping (NPOrder, NPProduct?) -> Void,
          onEvent: @escaping (String, [String: String]) -> Void, lastRole: @escaping () -> NPRole?,
@@ -71,6 +72,7 @@ public final class NPPay {
             for id in ids where prices[id] == nil {
                 NPLog.w("App Store has no product '\(id)' for this app (not created in App Store Connect, not cleared for sale, bundle ID mismatch, or the Paid Apps agreement is not active). localizedPrice stays empty")
             }
+            reportMissingProducts(ids.filter { prices[$0] == nil }, total: list.count)
         } catch {
             NPLog.w("App Store product query failed, localizedPrice stays empty: \(error.localizedDescription)")
         }
@@ -237,6 +239,16 @@ public final class NPPay {
         var ids = rejectedIds().filter { $0 != id }
         ids.append(id)
         store.set(NPPay.keyRejected, ids.suffix(50).joined(separator: ","))
+    }
+
+    /// 商店里查不到的商品报到后台（同一批只报一次），不用等研发来问才知道商品没配好。
+    private func reportMissingProducts(_ missing: [String], total: Int) {
+        if missing.isEmpty { return }
+        let key = missing.sorted().joined(separator: ",")
+        if key == reportedMissing { return }
+        reportedMissing = key
+        errors.add(type: NPErrorReporter.LogType.pay, code: "PRODUCT_NOT_IN_STORE",
+                   message: "App Store returned no price for \(missing.count) of \(total) products", detail: "products=\(key)")
     }
 
     private func report(_ code: String, _ error: NPError, _ product: String) {

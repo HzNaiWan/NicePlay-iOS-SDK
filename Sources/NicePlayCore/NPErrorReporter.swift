@@ -1,7 +1,7 @@
 import Foundation
 
 /// 把登录、支付、广告等环节的错误攒起来分批上报。上报本身出任何问题都不抛错，不影响游戏。
-/// 调用方不要把令牌、购买凭据、玩家个人信息写进 message 和 detail。
+/// 调用方不要把令牌、购买凭据、玩家个人信息写进 message 和 detail；写进来的也会在这里先打码（见 `NPRedactor`）。
 public final class NPErrorReporter: @unchecked Sendable {
     public enum LogType {
         public static let login = "LOGIN"
@@ -30,8 +30,8 @@ public final class NPErrorReporter: @unchecked Sendable {
 
     public func add(type: String, code: String, message: String?, detail: String? = nil) {
         let entry: [String: Any] = [
-            "type": type, "code": String(code.prefix(64)), "message": String((message ?? "").prefix(500)),
-            "detail": String((detail ?? "").prefix(4000)), "clientTime": api.client.serverNow(),
+            "type": type, "code": String(code.prefix(64)), "message": String(NPRedactor.redact(message).prefix(500)),
+            "detail": String(NPRedactor.redact(detail).prefix(4000)), "clientTime": api.client.serverNow(),
         ]
         lock.lock(); defer { lock.unlock() }
         if queue.count >= NPErrorReporter.maxQueue { queue.removeFirst() }

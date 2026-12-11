@@ -18,6 +18,8 @@ public enum NicePlay {
     private static var api: NPAPI!
     private static var session: NPSessionManager!
     private static var errors: NPErrorReporter!
+    private static var logUploader: NPLogUploader!
+    private static var logUploadTask: Task<Void, Never>?
     private static var adPolicy: NPAdPolicy!
     private static var agreement: NPAgreement!
     private static var roles: NPRoleTracker!
@@ -67,13 +69,16 @@ public enum NicePlay {
         config.country = NPDevice.country
         config.language = NPDevice.language
         let client = NPClient(config: config)
-        // 上报错误日志的接口不打印，免得刷屏
-        client.logger = { line in if !line.contains("/log/error") { NPLog.i(line) } }
+        // 上报日志的几个接口自己不打印，免得刷屏、也免得上传日志又产生新日志
+        client.logger = { line in if !line.contains("/log/") { NPLog.i(line) } }
         NPLog.i("init: sdk \(config.sdkVersion), appId \(options.appId), server \(options.baseURL), bundle \(Bundle.main.bundleIdentifier ?? ""), debug \(options.debug)")
         let api = NPAPI(client: client)
         self.api = api
         session = NPSessionManager(api: api, store: store)
         errors = NPErrorReporter(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
+        let uploader = NPLogUploader(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
+        logUploader = uploader
+        NPLog.sink = { level, message in uploader.add(level: level, message: message) }
         adPolicy = NPAdPolicy(store: store)
         let agreement = NPAgreement(store: store)
         self.agreement = agreement
@@ -119,6 +124,7 @@ public enum NicePlay {
                 // 向系统多要一点后台时间，把攒着的错误日志发出去
                 let task = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
                 await errors.flush()
+                await logUploader.flush()
                 UIApplication.shared.endBackgroundTask(task)
             }
         })
@@ -157,10 +163,14 @@ public enum NicePlay {
             if let data = try? JSONSerialization.data(withJSONObject: fresh.raw) { store.set(keyInit, String(decoding: data, as: UTF8.self)) }
             applyConfig(fresh)
             NPLog.i("start: config loaded, game \(fresh.gameName), login channels \(fresh.loginChannels.map { $0.channel })")
+            Task { await refreshLogPolicy() }
         } catch let error as NPError {
             NPLog.w("start: config request failed (\(error.code) \(error.message)), \(error.code > 0 ? "server rejected the app, check appId/appKey" : "using cached config")")
             // 服务器明确拒绝是接入问题，直接告诉游戏。其余情况（连不上、被网络登录页拦截）都按没网处理，用缓存配置继续
-            if error.code > 0 { throw error }
+            if error.code > 0 {
+                errors.add(type: NPErrorReporter.LogType.other, code: "INIT_\(error.code)", message: error.message)
+                throw error
+            }
         }
         guard await privacy.runStartupFlow(from: presenter) else { throw NPError(NPErrorCode.cancelled, "Privacy policy was declined") }
         analytics.start()
@@ -462,7 +472,11 @@ public enum NicePlay {
         if !user.offline {
             pay.onSessionReady()
             syncConsent()
-            Task { await roles.flush() }
+            Task {
+                await roles.flush()
+                // 后台可能是按玩家点名的，登录后才知道是谁
+                await refreshLogPolicy()
+            }
             if user.loginReason != NPLoginReason.resync || user.newUser {
                 let params = ["method": user.authType, "reason": user.loginReason]
                 if user.newUser { analytics.builtin(NPEvents.register, params) }
@@ -515,8 +529,30 @@ public enum NicePlay {
                 await roles.flush()
             }
             await errors.flush()
+            if started { await refreshLogPolicy() }
         }
         if started { ads.preload() }
+    }
+
+    /// 问服务器要不要上传详细日志。要传的话每隔一会儿传一批，到期自己停。
+    private static func refreshLogPolicy() async {
+        let wasActive = logUploader.active
+        let active = await logUploader.refreshPolicy()
+        if active && !wasActive {
+            NPLog.i("Verbose log upload is on for this device until \(NPDevice.formatDate(logUploader.activeUntil)) (set in the NICEPLAY admin)")
+        }
+        guard active else {
+            await logUploader.flush()
+            return
+        }
+        if logUploadTask != nil { return }
+        logUploadTask = Task {
+            while logUploader.active {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                await logUploader.flush()
+            }
+            logUploadTask = nil
+        }
     }
 
     // MARK: 角色上报
