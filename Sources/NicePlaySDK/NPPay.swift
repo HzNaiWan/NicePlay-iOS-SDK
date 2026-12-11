@@ -63,12 +63,18 @@ public final class NPPay {
     public func queryProducts() async throws -> [NPProduct] {
         var list = try await api.products()
         let ids = list.map { $0.appleProductId }.filter { !$0.isEmpty }
-        if let storeProducts = try? await Product.products(for: ids) {
+        do {
+            let storeProducts = try await Product.products(for: ids)
             let prices = Dictionary(storeProducts.map { ($0.id, $0.displayPrice) }, uniquingKeysWith: { first, _ in first })
             for index in list.indices { list[index].localizedPrice = prices[list[index].appleProductId] ?? "" }
-        } else {
-            NPLog.d("App Store product info unavailable")
+            // 查不到的商品一定打日志，联调时能直接看到价格为空的原因
+            for id in ids where prices[id] == nil {
+                NPLog.w("App Store has no product '\(id)' for this app (not created in App Store Connect, not cleared for sale, bundle ID mismatch, or the Paid Apps agreement is not active). localizedPrice stays empty")
+            }
+        } catch {
+            NPLog.w("App Store product query failed, localizedPrice stays empty: \(error.localizedDescription)")
         }
+        NPLog.i("queryProducts: server returned \(list.count) products, App Store returned prices for \(list.filter { !$0.localizedPrice.isEmpty }.count)")
         products = list
         return list
     }

@@ -67,6 +67,9 @@ public enum NicePlay {
         config.country = NPDevice.country
         config.language = NPDevice.language
         let client = NPClient(config: config)
+        // 上报错误日志的接口不打印，免得刷屏
+        client.logger = { line in if !line.contains("/log/error") { NPLog.i(line) } }
+        NPLog.i("init: sdk \(config.sdkVersion), appId \(options.appId), server \(options.baseURL), bundle \(Bundle.main.bundleIdentifier ?? ""), debug \(options.debug)")
         let api = NPAPI(client: client)
         self.api = api
         session = NPSessionManager(api: api, store: store)
@@ -153,8 +156,9 @@ public enum NicePlay {
             let fresh = try await api.initConfig()
             if let data = try? JSONSerialization.data(withJSONObject: fresh.raw) { store.set(keyInit, String(decoding: data, as: UTF8.self)) }
             applyConfig(fresh)
+            NPLog.i("start: config loaded, game \(fresh.gameName), login channels \(fresh.loginChannels.map { $0.channel })")
         } catch let error as NPError {
-            NPLog.d("init failed (\(error.code)), using cached config")
+            NPLog.w("start: config request failed (\(error.code) \(error.message)), \(error.code > 0 ? "server rejected the app, check appId/appKey" : "using cached config")")
             // 服务器明确拒绝是接入问题，直接告诉游戏。其余情况（连不上、被网络登录页拦截）都按没网处理，用缓存配置继续
             if error.code > 0 { throw error }
         }
@@ -465,6 +469,7 @@ public enum NicePlay {
                 analytics.builtin(NPEvents.login, params)
             }
         }
+        NPLog.i("onLogin: userId \(user.userId), reason \(user.loginReason), offline \(user.offline), guest \(user.isGuest)")
         onLogin?(user)
     }
 
@@ -487,6 +492,7 @@ public enum NicePlay {
         pay.onLogout()
         NPAuthProviders.signOutProviders()
         Task { await NPPassportController.close() }
+        NPLog.i("onLogout")
         onLogout?()
     }
 
@@ -494,7 +500,7 @@ public enum NicePlay {
     private static func onSessionRejected(_ error: NPError) {
         guard session.currentUser != nil else { return }
         session.onTokenInvalid()
-        NPLog.d("Session rejected: \(error.code)")
+        NPLog.w("Session rejected by server: \(error.code) \(error.message)")
         afterLogout()
     }
 

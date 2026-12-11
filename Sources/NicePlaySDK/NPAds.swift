@@ -136,7 +136,7 @@ public final class NPAds: NSObject {
 
     private func reportLoadFailure(_ format: String, _ error: Error, _ failures: Int) {
         let code = (error as NSError).code
-        NPLog.d("\(format) failed to load: \(code) \(error.localizedDescription)")
+        NPLog.w("Ad \(format) failed to load: \(code) \(error.localizedDescription)")
         // 无填充（代码 1）很常见，不算错误；其他错误每轮只报第一次，避免刷屏
         if code != 1 && failures == 1 {
             errors.add(type: NPErrorReporter.LogType.ad, code: "\(format)_LOAD_\(code)", message: error.localizedDescription)
@@ -212,7 +212,7 @@ public final class NPAds: NSObject {
     public func showInterstitial(placement: String, from presenter: UIViewController? = nil) async -> Bool {
         let block: NPAdPolicy.Block? = started ? policy.checkInterstitial() : .disabled
         guard block == nil, showing == nil, let ad = interstitial, let presenter = presenter ?? NPDialogs.topViewController() else {
-            NPLog.d("Interstitial skipped: \(block?.rawValue ?? (showing != nil ? "another ad is showing" : "not ready"))")
+            NPLog.i("Interstitial skipped: \(block?.rawValue ?? (showing != nil ? "another ad is showing" : "not ready"))")
             if interstitial == nil && block == nil { preload() }
             return false
         }

@@ -9,6 +9,11 @@ enum NPLog {
         if debug { NSLog("[NicePlay] %@", message()) }
     }
 
+    /// 关键流程日志：初始化、登录、接口结果、商品和支付、广告。不受 debug 开关影响，联调和线上排查都靠它。
+    static func i(_ message: String) {
+        NSLog("[NicePlay] %@", message)
+    }
+
     static func w(_ message: String) {
         NSLog("[NicePlay] %@", message)
     }

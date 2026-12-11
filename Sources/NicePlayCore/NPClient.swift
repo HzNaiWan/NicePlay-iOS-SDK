@@ -1,6 +1,6 @@
 import Foundation
 
-public let npSDKVersion = "0.3.1"
+public let npSDKVersion = "0.3.2"
 
 /// 接入一款游戏需要的参数。appKey 是客户端密钥；serverSecret 绝不能放进客户端。
 public struct NPConfig {
@@ -33,6 +33,7 @@ public final class NPClient: @unchecked Sendable {
     private var _timeOffset: Int64 = 0
     private var _token: String?
     private var _onSessionRejected: ((NPError) -> Void)?
+    private var _logger: ((String) -> Void)?
 
     public init(config: NPConfig, transport: NPTransport = NPURLSessionTransport(), clock: @escaping NPClock = npSystemClock) {
         self.config = config
@@ -58,6 +59,12 @@ public final class NPClient: @unchecked Sendable {
         set { lock.lock(); _onSessionRejected = newValue; lock.unlock() }
     }
 
+    /// 每次接口调用的结果（成功或失败各一行，不含令牌和请求内容），由外层决定怎么打印。
+    public var logger: ((String) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _logger }
+        set { lock.lock(); _logger = newValue; lock.unlock() }
+    }
+
     /// 服务器的当前时间（估算，毫秒）。
     public func serverNow() -> Int64 { clock() + timeOffsetMillis }
 
@@ -70,15 +77,20 @@ public final class NPClient: @unchecked Sendable {
         if requireLogin && (currentToken ?? "").isEmpty {
             throw NPError(NPErrorCode.notLoggedIn, "Not logged in")
         }
-        let first = await send(method, path, body, currentToken)
-        switch first.result {
+        let name = method.uppercased() + " " + (path.split(separator: "?").first.map(String.init) ?? path)
+        var outcome = await send(method, path, body, currentToken)
+        if case .failure(let error) = outcome.result, error.code == NPErrorCode.serverTimestamp, outcome.serverTime > 0 {
+            // 设备时间不准时服务器返回 2003，响应里带着服务器时间，校正后重试一次。
+            timeOffsetMillis = outcome.serverTime - clock()
+            outcome = await send(method, path, body, currentToken)
+        }
+        switch outcome.result {
         case .success(let data):
+            logger?("API \(name) ok")
             return data
         case .failure(let error):
-            // 设备时间不准时服务器返回 2003，响应里带着服务器时间，校正后重试一次。
-            guard error.code == NPErrorCode.serverTimestamp, first.serverTime > 0 else { throw error }
-            timeOffsetMillis = first.serverTime - clock()
-            return try await send(method, path, body, currentToken).result.get()
+            logger?("API \(name) failed: \(error.code) \(error.message)")
+            throw error
         }
     }
 

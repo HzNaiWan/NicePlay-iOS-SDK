@@ -19,6 +19,7 @@ public final class NPAnalytics {
     /// 记录一个内置事件：交给事件监听和 Firebase（游戏工程接了 Firebase Analytics 才有）；
     /// `NicePlayOptions.adjustEventTokens` 里配了令牌的再发给 Adjust。任何一路都不影响其他路，也不影响游戏。
     func builtin(_ name: String, _ params: [String: String] = [:]) {
+        NPLog.i("Event \(name) \(params)")
         onEvent?(name, params)
         if let type = NSClassFromString("FIRAnalytics") as? NSObject.Type {
             let selector = NSSelectorFromString("logEventWithName:parameters:")
