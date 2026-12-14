@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import plistlib
@@ -105,10 +106,12 @@ def project_spec(swiftpm: bool):
     return {"name": SDK, "packages": packages, "targets": {SDK: target}}
 
 
+# Keep the TikTok Swift ABI the same in the static framework and the host app.
 POD_SETTINGS = """
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     target.build_configurations.each do |config|
+      config.build_settings['BUILD_LIBRARY_FOR_DISTRIBUTION'] = 'NO' if target.name.start_with?('TikTokOpen')
       config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
     end
   end
@@ -249,21 +252,25 @@ def sums(out: Path):
     return "".join(f"{value}  {path}\n" for path, value in check_contents(out).items())
 
 
+def pod_demo_spec(spec: str):
+    # XcodeGen must not also resolve the Swift package when CocoaPods does the linking.
+    spec, packages = re.subn(r"(?ms)^packages:\n.*?^targets:", "targets:", spec)
+    spec, dependencies = re.subn(r"(?ms)^    dependencies:\n.*?^    settings:", "    settings:", spec)
+    require(packages == 1 and dependencies == 1 and "package: NicePlay" not in spec,
+            "Unexpected SwiftPM dependency layout in Demo/project.yml")
+    return spec
+
+
 def verify_consumer(work: Path, out: Path, swiftpm: bool):
     # Build the demo using only the clean CP files. Never export DerivedData or Pods.
     consumer = work / ("demo-spm" if swiftpm else "demo-pods")
     shutil.copytree(out, consumer)
     demo = consumer / "Demo"
-    if not swiftpm:
-        spec = text(demo / "project.yml")
-        spec = re.sub(r"(?ms)^packages:\n.*?^targets:", "targets:", spec)
-        spec = re.sub(r"(?ms)^    dependencies:\n.*?^    settings:", "    settings:", spec)
-        write(demo / "project.yml", spec)
-    run(demo, "xcodegen", "generate")
+    run(demo, "xcodegen", "generate", "--spec", "project.yml" if swiftpm else "project.cocoapods.yml")
     if swiftpm:
         selector = ["-project", "NicePlayDemo.xcodeproj"]
     else:
-        write(demo / "Podfile", podfile("NicePlayDemo", True))
+        copy_file(demo / "Podfile.example", demo / "Podfile")
         run(demo, "pod", "install")
         selector = ["-workspace", "NicePlayDemo.xcworkspace"]
     for destination in ("iOS Simulator", "iOS"):
@@ -271,25 +278,32 @@ def verify_consumer(work: Path, out: Path, swiftpm: bool):
             "-destination", f"generic/platform={destination}", "CODE_SIGNING_ALLOWED=NO", "build")
 
 
-def build_ios():
+def build_ios(spm_only: bool = False):
     verify_versions()
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    require(not OUTPUT.exists(), f"Output already exists. Archive it first: {OUTPUT}")
-    with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as tmp:
+    target = OUTPUT.with_name(f"{SDK}-SPM-{VERSION}") if spm_only else OUTPUT
+    modes = (True,) if spm_only else (False, True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    require(not target.exists(), f"Output already exists. Archive it first: {target}")
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         work = Path(tmp)
         out = work / "package"
-        for swiftpm in (False, True):
+        for swiftpm in modes:
             compile_framework(work, out, swiftpm)
         for file in ("project.yml", "Sources/Demo.entitlements", "Sources/DemoApp.swift"):
             copy_file(IOS / "Demo" / file, out / "Demo" / file)
         verify_demo(out / "Demo")
-        write(out / "Demo/Podfile.example", podfile("NicePlayDemo", True))
+        if not spm_only:
+            write(out / "Demo/Podfile.example", podfile("NicePlayDemo", True))
+            write(out / "Demo/project.cocoapods.yml", pod_demo_spec(text(out / "Demo/project.yml")))
         write(out / "SHA256SUMS", sums(out))
-        for swiftpm in (False, True):
+        for swiftpm in modes:
             verify_consumer(work, out, swiftpm)
-        out.rename(OUTPUT)
-    print(OUTPUT)
+        out.rename(target)
+    print(target)
+    return target
 
 
 if __name__ == "__main__":
-    build_ios()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--spm-only", action="store_true", help="Build a standalone SwiftPM distribution without Pods")
+    build_ios(parser.parse_args().spm_only)

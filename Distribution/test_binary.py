@@ -9,12 +9,39 @@ import xml.etree.ElementTree as ET
 import zipfile
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import binary as b
 import unity_binary as u
 
 
 class ContractTests(unittest.TestCase):
+    def test_pod_demo_uses_only_one_package_manager(self):
+        source = b.text(b.IOS / "Demo/project.yml")
+        pods = b.pod_demo_spec(source)
+        self.assertNotIn("packages:", pods)
+        self.assertNotIn("package: NicePlay", pods)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER", pods)
+        with self.assertRaises(ValueError):
+            b.pod_demo_spec(pods)
+
+    def test_spm_only_keeps_combined_output_and_still_tests_consumer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            combined = Path(tmp) / "combined"
+            combined.mkdir()
+            with patch.object(b, "OUTPUT", combined), patch.object(b, "compile_framework") as compile_sdk, \
+                    patch.object(b, "verify_consumer") as verify:
+                output = b.build_ios(spm_only=True)
+                self.assertEqual(output.name, f"NicePlaySDK-SPM-{b.VERSION}")
+                self.assertTrue((output / "SHA256SUMS").is_file())
+                self.assertFalse((output / "Demo/Podfile.example").exists())
+                self.assertFalse(list(combined.iterdir()))
+                for step in (compile_sdk, verify):
+                    step.assert_called_once()
+                    self.assertIs(step.call_args.args[-1], True)
+                with self.assertRaisesRegex(ValueError, "already exists"):
+                    b.build_ios(spm_only=True)
+
     def test_demo_is_unconfigured(self):
         b.verify_demo(b.IOS / "Demo")
         with tempfile.TemporaryDirectory() as tmp:
@@ -46,6 +73,9 @@ class ContractTests(unittest.TestCase):
 
     def test_pod_versions_fail_closed(self):
         self.assertIn("pod 'NicePlaySDK', :path => '..'", b.podfile("Demo", True))
+        for consuming_binary in (True, False):
+            self.assertIn("config.build_settings['BUILD_LIBRARY_FOR_DISTRIBUTION'] = 'NO' "
+                          "if target.name.start_with?('TikTokOpen')", b.podfile("Demo", consuming_binary))
         with self.assertRaises(KeyError):
             b.pin_pods("PODS:\n  - Adjust (5.0.0)\n")
 
