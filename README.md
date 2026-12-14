@@ -1,69 +1,53 @@
-# NICEPLAY iOS SDK
+# NICEPLAY iOS SDK 0.3.4
 
-给 iOS 游戏接入 NICEPLAY 的登录、支付、广告、隐私合规、归因和错误监控。Swift 编写，最低支持 iOS 15。Unity 通过后续的桥接层调用。
+适用于 iOS 15 及以上，使用 Swift 5 语言模式。源码包包含协议核心 NicePlayCore、游戏接入模块 NicePlaySDK 和示例应用。
 
-> **当前状态（0.3.3）**：已在 Mac 上用 Xcode 27.2 编译通过（2026-12-08）：`NicePlayCore` 的 35 个测试全过（其中 6 个联调用例在没给服务地址时跳过），`NicePlaySDK` 连同全部第三方依赖和示例应用，模拟器（Debug）和真机架构（Release）都能编译。示例应用能装进 iOS 27.2 模拟器并启动。**还没有用真实的 appId / appKey 跑过登录，第三方登录、内购、广告也没有在真机上点过。**
+## 从旧版升级
 
-## 模块
-
-| 模块 | 内容 | 依赖 |
-| --- | --- | --- |
-| `NicePlayCore` | 协议核心：请求签名、接口封装、登录状态与离线游客、广告策略、补单规则、错误上报队列 | 只依赖 Foundation，macOS 和 Linux 上都能编译和测试 |
-| `NicePlaySDK` | 第三方登录、App Store 内购、AdMob、同意弹窗与“允许跟踪”询问、Adjust、自带界面 | iOS 15 及以上 |
-| `Demo` | 示例应用，每个功能一个按钮 | |
+- 使用 `niceplay-ios-0.3.4-source.zip` 整体替换旧版引用，清理同一 SDK 的重复引用，重新编译宿主。不要把其他版本的二进制和此版源码混用。
+- **有未绑定游客时先验证原地升级。** 新版按游戏和服务地址隔离数据。只有原地址明确、游戏编号与旧缓存匹配、旧游客标识有效且新分区还未创建游客时，才尝试一次性导入。第一次初始化之前设置 `options.legacyStorageBaseUrl` 为原服务地址。新装和历史环境未知时留空。
+- 不导入旧登录令牌和授权记录。引导绑定用户使用原渠道重新登录。覆盖安装后比较游戏角色、区服、余额、存档及待发货订单。同一进程切换游戏或环境需重启。
+- `NicePlay.initialize` 返回 `Bool`。检查返回值后再启动。若曾直接保存函数引用，检查引用类型。Firebase 与 Adjust 的本次运行授权默认关闭。旧版购买令牌只用于防止普通事件误报，购买收入改由后台配置。
 
 ## 编译与测试
 
-```bash
-# 只跑协议核心的测试。在 Mac 上要加 NICEPLAY_CORE_ONLY=1：swift test 是给 macOS 编译的，
-# 而各渠道的 SDK 只有 iOS 版本，不加会报 "no library for this platform"。Linux 上加不加都一样。
-NICEPLAY_CORE_ONLY=1 swift test
+在包含 Package.swift 的解压目录运行以下命令。示例应用默认使用占位配置，实际联调前替换 DemoConfig 和工程中对应的渠道参数。
 
-# 对着一个正在运行的 NICEPLAY 服务联调
-NICEPLAY_CORE_ONLY=1 NP_BASE_URL=https://你的服务地址 NP_APP_ID=10001 NP_APP_KEY=xxx swift test
-
-# 命令行编译示例应用（模拟器，不签名）
-cd Demo && xcodegen && xcodebuild -project NicePlayDemo.xcodeproj -scheme NicePlayDemo -sdk iphonesimulator \
-  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-
-# 示例应用（需要 Mac、Xcode 26.2 及以上）
-brew install xcodegen
-cd Demo && xcodegen && open NicePlayDemo.xcodeproj
+```sh
+NICEPLAY_CORE_ONLY=1 swift test --skip LiveServerTests
+cd Demo
+xcodegen generate
+open NicePlayDemo.xcodeproj
 ```
 
-示例应用的服务地址、appId、appKey 写在 `Demo/Sources/DemoApp.swift` 开头的 `DemoConfig` 里；各渠道要求写进 Info.plist 的值在 `Demo/project.yml` 里，都是占位值。
+本版使用 Xcode 27.1 运行 64 项离线核心测试，通过 SwiftPM 与 CocoaPods 的独立示例工程 Release 编译和链接。覆盖 iOS arm64 与模拟器 arm64、x86_64。CocoaPods 验证使用本地真实三方依赖，其中 Meta 18.1.1 用上游源码构建。其他依赖包括 Google Mobile Ads 13.13.0、UMP 3.1.0、Google Sign-In 8.0.0、TikTok 2.5.0、Adjust 5.8.2。实际解析版本可能随依赖更新而变化，应保留游戏自己的锁文件。
 
-### 首次编译检查清单
-
-2026-12-08 第一次真实编译的结果：
-
-1. **依赖版本**（`Package.swift`）：版本下限和产品名都不用改。实际解析到的是 Google 移动广告 13.13.0、同意弹窗（UMP）3.1.0、Google 登录 8.0.0、Facebook 18.1.1、TikTok 2.5.0、Adjust 5.8.2。
-2. **广告**（`NPAds.swift`）、**同意弹窗**（`NPPrivacy.swift`）、**Facebook 登录**、**Adjust**（`NPAnalytics.swift`）：接口写法都对，没有改代码。只有一条弃用警告：`paidEventHandler` 建议改用代理方法，目前仍可用。
-3. **TikTok 登录**（`NPAuthProviders.swift`）：取消登录的错误码是 `.cancelled`，原来写成了 `.cancel`，已改。这是唯一一处编译错误。
-4. **Swift 6 语言模式**：包按 Swift 5 语言模式编译，没有变。数据类型里有 `[String: Any]`，没有标成 `Sendable`，在 Swift 6 模式下会有并发相关的报错。
-
-5. **CocoaPods**（`NicePlaySDK.podspec`）：依赖能解析，用 CocoaPods 1.x 接进一个空应用后模拟器编译通过。但 Xcode 27 最低只支持 iOS 15，而 Adjust、Google、TikTok 等几个第三方库自己声明的最低版本是 iOS 9 到 12，直接编译会报 `The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 12.0, but the range of supported deployment target versions is 15.0 to 27.2.x`（`pod lib lint` 也因此不过）。接入方的 Podfile 里要加一段，把它们统一抬到 15.0：
-
-   ```ruby
-   post_install do |installer|
-     installer.pods_project.targets.each do |t|
-       t.build_configurations.each do |c|
-         c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0' if c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.0
-       end
-     end
-   end
-   ```
-
-还没验证的：各渠道在真机上的实际行为（需要真实的渠道参数和开发者账号签名）。
+以上没有验证游戏的生产配置、签名、第三方账号回跳、商店付款、真机广告和 Adjust 报表。请在发布前使用游戏自己的测试配置复测。
 
 ## 接入步骤
 
 ### 1. 添加依赖和工程配置
 
-Swift Package Manager：在 Xcode 里添加本地包 `niceplay-ios`，把 `NicePlaySDK` 加到游戏的目标里。CocoaPods：
+Swift Package Manager 添加解压后的本地包 `niceplay-ios` 并选择产品 `NicePlaySDK`。使用 CocoaPods 时，指向包含 `NicePlaySDK.podspec` 的源码包根目录。在下面示例中将 target 和 SDK 路径替换成项目实际值。已有 post_install 时请合并设置。
 
 ```ruby
-pod 'NicePlaySDK', :path => '仓库所在路径'
+platform :ios, '15.0'
+use_frameworks! :linkage => :static
+target 'Game' do
+  pod 'NicePlaySDK', :path => '../NicePlaySource'
+end
+
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    target.build_configurations.each do |config|
+      version = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      if version && version.to_f < 15.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+      end
+      config.build_settings['BUILD_LIBRARY_FOR_DISTRIBUTION'] = 'NO' if target.name.start_with?('TikTokOpen')
+    end
+  end
+end
 ```
 
 Info.plist 和工程能力（完整示例见 `Demo/project.yml`）：
@@ -76,22 +60,22 @@ Info.plist 和工程能力（完整示例见 `Demo/project.yml`）：
 | TikTok 登录 | `TikTokClientKey`；URL Scheme 填客户端 Key；`LSApplicationQueriesSchemes` 里加 `tiktokopensdk`、`snssdk1180`、`snssdk1233`；后台 TikTok 渠道的回调地址要是配置了通用链接的 https 地址 |
 | 广告 | `GADApplicationIdentifier`（AdMob 应用 ID）；`SKAdNetworkItems`（Google 文档给的列表） |
 | “允许跟踪”询问 | `NSUserTrackingUsageDescription`（给玩家看的用途说明） |
-| 崩溃收集 | 游戏工程自己集成 Firebase Crashlytics，SDK 会自动把玩家 ID 带进崩溃报告 |
+| 崩溃收集 | 游戏工程自己集成 Firebase Crashlytics，仅在用户授权且满足启动和系统条件时转发 |
 
-只要启用了任何第三方登录，App Store 审核要求同时提供 Apple 登录，请在后台把 Apple 渠道一起打开。
+按游戏支持的渠道核对后台配置、应用标识、回调地址和签名。需要 Apple 登录时，在后台和工程里同时开启。
 
 ### 2. 初始化
 
 ```swift
+import UIKit
 import NicePlaySDK
 
 func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-    var options = NicePlayOptions(baseURL: "https://你的服务地址", appId: "10001", appKey: "后台里的 appKey")
+    var options = NicePlayOptions(baseURL: "https://sdk.example.org", appId: "10001", appKey: "后台里的 appKey")
     options.googleClientID = "xxx.apps.googleusercontent.com"   // 同一个值要加到后台 Google 渠道的客户端 ID 列表
-    options.adjustAppToken = "Adjust 应用令牌"
-    options.adjustPurchaseEventToken = "收入事件令牌"
-    NicePlay.initialize(options, application: application, launchOptions: launchOptions)
-    return true
+    options.adjustSandbox = true   // 仅测试包。正式包必须设为 false
+    // 仅旧地址已确认的原地升级，在此设置 options.legacyStorageBaseUrl
+    return NicePlay.initialize(options, application: application, launchOptions: launchOptions)
 }
 
 // 第三方登录完成后跳回游戏
@@ -109,6 +93,8 @@ NicePlay.onLogin = { user in /* 进入游戏；离线游客联网后会再通知
 NicePlay.onLogout = { /* 回到登录界面 */ }
 NicePlay.onBindingsChanged = { user in /* 玩家没变，绑定或解除了第三方账号：刷新账号界面即可 */ }
 
+// 两个布尔值来自游戏分别获得的授权，未选择时传 false。
+NicePlay.analytics.setConsent(firebase: firebaseGranted, adjust: adjustGranted)
 do {
     try await NicePlay.start()          // 拉配置、隐私流程、初始化广告和归因
     let user = try await NicePlay.login()   // 自动登录；首次启动默认直接以游客进入
@@ -119,8 +105,8 @@ do {
 
 - `start` 还在进行时就调 `login` 也可以：这次登录会等 `start` 成功后自动继续（`start` 失败则抛同样的错误）。
 - `user.loginReason`（`NPLoginReason`）：`login` 首次登录、`auto` 自动登录、`switched` 换了玩家（游戏要按新玩家重新进服）、`resync` 离线游客补登录（不用重新进服）。绑定、解绑不再触发 `onLogin`，改为 `onBindingsChanged`。
-- 没网时 `login` 返回离线游客（`user.offline` 为 true，`userId` 为空），游戏可以先用 `NicePlay.guestId` 作为本地存档的键。
-- 游戏设置界面放一个“账号”按钮调 `NicePlay.showAccountCenter()`：界面上叫“通行证”，绑定和解绑第三方账号、切换账号、退出、注销、隐私设置、协议、客服都在里面。自带界面按 NICEPLAY 设计稿绘制，见 `docs/sdk-integration-guide.md` 的“自带界面”；示例应用里的“界面预览”按钮可以用假数据查看每个界面。
+- 检查 `user.offline`。离线游客的 `userId` 可能为空。首次离线时可使用 `NicePlay.guestId` 临时区分存档，补登录后核对原账号再同步。
+- 游戏设置界面放一个“账号”按钮调 `NicePlay.showAccountCenter()`：界面上叫“通行证”，绑定和解绑第三方账号、切换账号、退出、注销、隐私设置、协议、客服都在里面。示例应用里的“界面预览”按钮可以用假数据查看每个界面。
 - 想自己做界面：`NicePlay.login(with: NPAuthType.apple)`、`NicePlay.bind(_:)`、`NicePlay.switchAccount(switchTicket:)`、`NicePlay.unbind(_:)`、`NicePlay.logout()`、`NicePlay.deleteAccount()`、`NicePlay.cancelAccountDeletion()`。
 - **注销冷静期**：后台“隐私合规”里配了冷静期天数时，`deleteAccount()` 返回的 `deleted` 为 false，账号在 `deleteAt` 才正式注销；玩家期内用 `login`、`showLogin` 重新登录，SDK 会问他是否保留账号。
 - **角色上报**：创建角色、进入游戏、升级、退出时调 `try await NicePlay.reportRole(NPRoleEvent.enter, role: NPRole(roleId: "角色ID", roleName: "名字", serverId: "1", level: 12))`。角色显示在后台玩家详情里；之后下单没填角色时 SDK 自动补上。没网时先存本地，联网补报。
@@ -133,9 +119,10 @@ let order = try await NicePlay.pay.purchase(NPPurchaseRequest(productCode: "coin
 ```
 
 - `purchase` 返回时订单已入账。有游戏服的游戏由 NICEPLAY 服务器通知游戏服发货，客户端只需要刷新界面；由客户端发货的游戏（`order.needClientDeliver`）发完道具后调 `NicePlay.pay.confirmDelivered(orderId:)`，启动时用 `pendingDeliveries()` 补发。
+- 先核对有效的 Apple 订单绑定。客户端发货须按订单号防重，确认失败只重试确认。切号后不要把原玩家订单发给当前账号。已退款或凭据不符时停止发货。
 - 断网、闪退造成的掉单由 SDK 自动补：登录后和回到前台时会把没处理完的交易重新提交。
 - 抛出错误码 2205 表示付款待确认（例如“请求购买”等家长批准），批准后 SDK 会自动入账。
-- 有去广告这类非消耗型商品时，App Store 审核要求提供“恢复购买”按钮：调 `NicePlay.pay.restorePurchases()`。是否已拥有用 `NicePlay.pay.hasEntitlement("no_ads")`。
+- 有去广告这类非消耗型商品时，提供“恢复购买”按钮：调 `NicePlay.pay.restorePurchases()`。是否已拥有用 `NicePlay.pay.hasEntitlement("no_ads")`。
 - iOS 上没有 MyCard。
 
 ### 5. 广告
@@ -156,14 +143,23 @@ await NicePlay.ads.showInterstitial(placement: "level_end")   // 被策略拦下
 
 ### 6. 隐私
 
-`start` 会按顺序处理：隐私政策同意、数据使用同意弹窗（按地区）、“允许跟踪”询问（后台“隐私配置”里开启）。游戏只需要：
+`start` 会按顺序处理：隐私政策同意、数据使用同意弹窗（按地区）、“允许跟踪”询问（后台“隐私配置”里开启）。这些状态与单独的分析授权共同决定是否可转发数据。
 
-- `NicePlay.privacy.isPrivacyOptionsRequired` 为 true 时，在设置界面提供“隐私设置”按钮，调 `NicePlay.privacy.showPrivacyOptions()`。用了账号中心的话，里面已经有。
+- `NicePlay.privacy.isPrivacyOptionsRequired` 为 true 时，在设置界面提供“隐私设置”按钮，调 `await NicePlay.privacy.showPrivacyOptions()`。用了账号中心的话，里面已经有。
 - 隐私政策、用户协议、客服入口：`openPrivacyPolicy()`、`openTerms()`、`openSupport()`。
 - 后台把协议版本号调高后，SDK 会在下次 `start` 时让玩家重新同意，游戏不用处理。
 - 后台开了“韩国条款页”时，韩国地区的玩家看到逐项开关的条款页（地区取 `NicePlayOptions.region`，没填用设备地区）。推送两项的结果用 `NicePlay.privacy.pushConsent`、`nightPushConsent` 读取，游戏设置里的开关用 `setPushConsent(_:nightPushConsent:)` 修改。SDK 只记录和同步同意，发不发推送由游戏自己的推送服务按这个结果决定。
 
-### 7. 其他
+### 7. 授权与 Adjust
+
+每次启动分别读取 Firebase 和 Adjust 的真实授权并设置。改变选择时再次调用 `NicePlay.analytics.setConsent(firebase:adjust:)`，同时传两个当前值。ATT 需要已授权。启用 UMP 时，本次更新须成功且允许请求。不要让其他插件提前启动同一服务或重复记录事件。
+
+- 云端按平台和环境配置。仅当启动响应没有 `adjust` 字段时才使用本地应用令牌和普通事件映射。云端禁用、配置无效或环境不一致时停止转发。
+- `NicePlay.analytics.onAttributionChanged` 接收异步快照，`attribution` 与 `adid` 可用于读取当前值。未授权或尚未取得时可能为空。
+- Universal Links 从 AppDelegate 或 SceneDelegate 转给 `NicePlay.analytics.handleDeepLink(url.absoluteString)`。只接收已登记的 HTTPS 域名。用 `onDeepLink` 接收链接和延迟标记，业务自行校验路由，不记录原始 URL。
+- 购买收入只使用云端 CLIENT 或 S2S 的一条路径。CLIENT 校验订单状态、实付金额和币种、环境与付款时的配置版本。普通事件不可使用购买或首购令牌。
+
+### 8. 其他
 
 ```swift
 let notices = try await NicePlay.notices()                    // 公告，popup 为 true 的建议登录后自动弹
@@ -176,7 +172,7 @@ NicePlay.requestReview()                                      // 请玩家评分
 NicePlay.reportError(code: "LOAD_SAVE", message: "存档读取失败")   // 进后台“错误日志”，不要带令牌和个人信息
 ```
 
-内置事件的完整列表、三端差异和提测前的验收清单见 `docs/sdk-integration-guide.md`。要把某个内置事件同时发给 Adjust，在 `NicePlayOptions.adjustEventTokens` 里填“事件名 → 令牌”。购买时没有页面参数也可以，需要指定弹窗所在页面时用 `NicePlay.pay.purchase(_:from:)`。
+游戏转发内置事件前应检查对应授权。购买时需要指定弹窗所在页面时用 `NicePlay.pay.purchase(_:from:)`。
 
 ## 和 Android 的差异
 
@@ -184,7 +180,7 @@ NicePlay.reportError(code: "LOAD_SAVE", message: "存档读取失败")   // 进�
 | --- | --- | --- |
 | 接口风格 | 回调 `NpCallback` | async/await |
 | 第三方登录 | Google、Facebook、TikTok | Apple、Google、Facebook、TikTok |
-| 卸载重装后的游客 | 变成新游客 | 还是原来的账号（标识存在钥匙串） |
+| 游客标识 | 保存在应用数据中 | 保存在钥匙串中。卸载重装后不能保证恢复，请提前绑定 |
 | MyCard | 有（仅非商店包） | 没有 |
 | “允许跟踪”询问 | 没有 | 有 |
 | 评分 | 打开 Google Play 页面 | 系统评分窗口 |
@@ -192,7 +188,7 @@ NicePlay.reportError(code: "LOAD_SAVE", message: "存档读取失败")   // 进�
 
 ## 错误码
 
-`NPError.code` 大于 0 是服务器返回的错误码（见 `docs/sdk-api.md`），小于 0 是 SDK 本地的：
+`NPError.code` 大于 0 是服务器返回的错误码，小于 0 是 SDK 本地的：
 
 | 错误码 | 含义 |
 | --- | --- |

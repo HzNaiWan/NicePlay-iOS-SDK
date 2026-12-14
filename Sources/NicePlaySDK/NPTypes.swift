@@ -17,7 +17,7 @@ public struct NicePlayOptions {
     public var adjustAppToken = ""
     /// 测试包填 true，Adjust 走沙盒环境，数据不计入正式报表。
     public var adjustSandbox = false
-    /// 旧版购买令牌仅用于拦截普通事件误报。4.0 购买收入由云端配置。
+    /// 旧版购买令牌仅用于拦截普通事件误报。购买收入由云端配置。
     public var adjustPurchaseEventToken = ""
 
     /// SDK 内置事件要同时发给 Adjust 时，在这里填“事件名 → Adjust 事件令牌”。事件名见 `NPEvents`。

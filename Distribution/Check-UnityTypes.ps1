@@ -60,6 +60,8 @@ foreach ($platform in @("UNITY_EDITOR","UNITY_ANDROID","UNITY_IOS")){
   Write-Host "Compiling $platform"
   $hostfiles=@("NicePlaySettings.cs","Internal/NativeAdapters.cs") | ForEach-Object { "#define $platform" + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/$_") -Raw) }
   $hostref=Build-NicePlayCheck "NicePlay.Runtime" $hostfiles ($base+@($unity,$core))
+  # The 0.3.x compatibility UPM compiles all Runtime files in one source assembly.
+  $sourceRef=Build-NicePlayCheck "NicePlay.SourceRuntime.$platform" ($files+$hostfiles) ($base+@($unity))
 }
 
 $runtimeChecks = @'
