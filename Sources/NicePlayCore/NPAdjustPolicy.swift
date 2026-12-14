@@ -87,11 +87,13 @@ public struct NPAdjustPolicy: Equatable {
             || matches(value, "^[0-9]{15,}$") || matches(value, "^[A-Fa-f0-9]{32}$") || UUID(uuidString: value) != nil
     }
 
-    public func deepLink(_ text: String) -> URL? {
+    public func deepLink(_ text: String) -> URL? { Self.checkedHTTPS(text, hosts: hosts) }
+
+    static func checkedHTTPS(_ text: String, hosts: Set<String>? = nil) -> URL? {
         guard (9...2048).contains(text.utf8.count), text.utf8.allSatisfy({ (33...126).contains($0) }),
               text.prefix(8).lowercased() == "https://", !text.contains("#"),
               let authority = text.dropFirst(8).split(omittingEmptySubsequences: false, whereSeparator: { $0 == "/" || $0 == "?" }).first,
-              hosts.contains(authority.lowercased()), var parts = URLComponents(string: text),
+              Self.validHost(authority.lowercased()), hosts?.contains(authority.lowercased()) != false, var parts = URLComponents(string: text),
               parts.host?.lowercased() == authority.lowercased(), parts.port == nil, parts.user == nil, parts.password == nil,
               let path = parts.percentEncodedPath.removingPercentEncoding, !Self.unsafeLinkPart(path),
               !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }

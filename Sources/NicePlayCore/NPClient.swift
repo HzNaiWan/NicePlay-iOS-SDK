@@ -80,7 +80,7 @@ public final class NPClient: @unchecked Sendable {
     /// - Returns: 响应里的 data：字典、数组、字符串、数字、布尔，或 nil
     @discardableResult
     public func call(_ method: String, _ path: String, body: [String: Any]? = nil, requireLogin: Bool = false, expectedToken: String? = nil) async throws -> Any? {
-        let currentToken = path == "/init" ? nil : token
+        let currentToken = ["/init", "/login/qr/create", "/login/qr/poll"].contains(path) ? nil : token
         if let expectedToken, currentToken != expectedToken || expectedToken.isEmpty || Task.isCancelled {
             throw NPError(NPErrorCode.notLoggedIn, "Session changed")
         }
@@ -102,7 +102,7 @@ public final class NPClient: @unchecked Sendable {
             logger?("API \(name) ok")
             return data
         case .failure(let error):
-            if expectedToken == nil { logger?("API \(name) failed: \(error.code) \(error.message)") }
+            if expectedToken == nil && !path.hasPrefix("/login/qr/") { logger?("API \(name) failed: \(error.code) \(error.message)") }
             throw error
         }
     }

@@ -195,6 +195,29 @@ public enum NicePlayBridge {
             NicePlay.analytics.trackEvent(try required("eventToken"), params: params)
             return [:]
 
+        default: break
+        }
+        // 扩展命令按完整路由匹配，确保发布包可逐项验收。Unity 仍使用原始短命令。
+        switch "niceplay.sdk." + method {
+        case "niceplay.sdk.features.setFloating":
+            return ["value": NicePlay.features.setFloating(visible: NPAdjustPolicy.boolean(args["visible"]) == true)]
+        case "niceplay.sdk.features.openWeb":
+            guard let page = NPWebPage(rawValue: try required("page")) else { throw NPError(NPErrorCode.badRequest, "Unknown web page") }
+            return ["value": NicePlay.features.openWeb(page)]
+        case "niceplay.sdk.features.share":
+            guard let type = NPShareType(rawValue: try required("type")) else { throw NPError(NPErrorCode.badRequest, "Unknown share type") }
+            let status = try await NicePlay.features.share(type: type, value: try required("value"), text: args["text"] as? String ?? "")
+            return ["status": status.rawValue]
+        case "niceplay.sdk.qr.create":
+            let challenge = try await NicePlay.qr.create()
+            return ["qrText": challenge.qrText, "expiresIn": challenge.expiresIn]
+        case "niceplay.sdk.qr.poll": return ["status": try await NicePlay.qr.poll().rawValue]
+        case "niceplay.sdk.qr.confirm": return ["value": try await NicePlay.qr.confirm(qrText: try required("qrText"))]
+        case "niceplay.sdk.qr.pick": return ["value": try await NicePlay.qr.pick()]
+        case "niceplay.sdk.ads.showBanner": return ["value": await NicePlay.ads.showBanner(top: NPAdjustPolicy.boolean(args["top"]) == true)]
+        case "niceplay.sdk.ads.hideBanner": return ["value": NicePlay.ads.hideBanner()]
+        case "niceplay.sdk.ads.loadAppOpen": return ["value": await NicePlay.ads.loadAppOpen()]
+        case "niceplay.sdk.ads.showAppOpen": return ["value": await NicePlay.ads.showAppOpen(placement: args["placement"] as? String ?? "")]
         default: throw NPError(NPErrorCode.badResponse, "Unknown bridge method: \(method)")
         }
     }
@@ -212,6 +235,8 @@ public enum NicePlayBridge {
          "adsEnabled": config.ads.enabled && NPStartupPolicy.hasAdMobAppID, "removeAdsProductCode": config.ads.removeAdsProductCode,
          "privacyPolicyUrl": config.privacy.privacyPolicyUrl, "termsUrl": config.privacy.termsUrl,
          "supportUrl": config.privacy.supportUrl, "supportEmail": config.privacy.supportEmail,
+         "floatingEnabled": config.privacy.floatingEnabled, "embeddedWebEnabled": config.privacy.embeddedWebEnabled,
+         "shareEnabled": config.privacy.shareEnabled, "qrLoginEnabled": config.privacy.qrLoginEnabled,
          "deleteAccountEnabled": config.privacy.deleteAccountEnabled, "agreementVersion": config.privacy.agreementVersion,
          "deleteCoolingDays": config.privacy.deleteCoolingDays, "guestPayEnabled": config.privacy.guestPayEnabled]
     }

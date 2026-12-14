@@ -18,7 +18,7 @@ function Build-NicePlayCheck($name, [string[]]$sources, [Microsoft.CodeAnalysis.
   if ($name -like "NicePlay.Check.*") {
     $testAssembly = [Reflection.Assembly]::Load($stream.ToArray())
     $testAssembly.GetType("NicePlay.Check").GetMethod("Run").Invoke($null, @())
-    Write-Host "Runtime app/environment isolation and consent calls ok"
+    Write-Host "Runtime isolation, consent and six feature contracts ok"
   }
   Write-Host "$name ok $($stream.Length) bytes"
   $ref = [Microsoft.CodeAnalysis.MetadataReference]::CreateFromImage($stream.ToArray())
@@ -107,6 +107,34 @@ public class Check : IBridge {
         _ = NicePlaySDK.Analytics.HandleDeepLinkAsync("https://promo.example.org/one");
         if (method != "analytics.handleDeepLink" || payload != "{\"url\":\"https://promo.example.org/one\"}")
             throw new Exception("Adjust deep link payload mismatch");
+        _ = NicePlaySDK.Features.SetFloatingAsync(true);
+        if (method != "features.setFloating" || payload != "{\"visible\":true}") throw new Exception("Floating mismatch");
+        _ = NicePlaySDK.Features.OpenActivityAsync();
+        if (method != "features.openWeb" || payload != "{\"page\":\"activity\"}") throw new Exception("Activity mismatch");
+        _ = NicePlaySDK.Features.OpenSupportAsync();
+        if (method != "features.openWeb" || payload != "{\"page\":\"support\"}") throw new Exception("Support mismatch");
+        _ = NicePlaySDK.Features.ShareLinkAsync("https://example.test/");
+        if (method != "features.share" || !payload.Contains("\"type\":\"link\"")) throw new Exception("Share mismatch");
+        _ = NicePlaySDK.Features.ShareImageAsync("image.png");
+        if (!payload.Contains("\"type\":\"image\"")) throw new Exception("Image mismatch");
+        _ = NicePlaySDK.Features.ShareVideoAsync("movie.mp4");
+        if (!payload.Contains("\"type\":\"video\"")) throw new Exception("Video mismatch");
+        _ = NicePlaySDK.QrLogin.CreateAsync();
+        if (method != "qr.create" || payload != "{}") throw new Exception("QR creation mismatch");
+        _ = NicePlaySDK.QrLogin.PollAsync();
+        if (method != "qr.poll" || payload != "{}") throw new Exception("QR poll mismatch");
+        _ = NicePlaySDK.QrLogin.ConfirmAsync("sample");
+        if (method != "qr.confirm" || payload != "{\"qrText\":\"sample\"}") throw new Exception("QR confirmation mismatch");
+        _ = NicePlaySDK.QrLogin.PickAndConfirmAsync();
+        if (method != "qr.pick") throw new Exception("QR picker mismatch");
+        _ = NicePlaySDK.Ads.ShowBannerAsync(true);
+        if (method != "ads.showBanner" || payload != "{\"top\":true}") throw new Exception("Banner mismatch");
+        _ = NicePlaySDK.Ads.HideBannerAsync();
+        if (method != "ads.hideBanner") throw new Exception("Banner close mismatch");
+        _ = NicePlaySDK.Ads.LoadAppOpenAsync();
+        if (method != "ads.loadAppOpen") throw new Exception("App open preload mismatch");
+        _ = NicePlaySDK.Ads.ShowAppOpenAsync("home");
+        if (method != "ads.showAppOpen" || payload != "{\"placement\":\"home\"}") throw new Exception("App open mismatch");
         _ = NicePlaySDK.Privacy.RequestConsentAsync();
         if (method != "privacy.requestConsent") throw new Exception("Consent refresh not bridged");
         foreach (bool firebase in new[] {false, true})

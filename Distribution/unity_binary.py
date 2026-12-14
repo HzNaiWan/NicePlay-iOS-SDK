@@ -27,6 +27,9 @@ GLUE = ("Runtime/Internal/NativeAdapters.cs", "Runtime/NicePlaySettings.cs",
 DLL = "NicePlay.Core.dll"
 ADJUST_BRIDGE = (b"privacy.requestConsent", b"analytics.handleDeepLink", b"analytics.attributionChanged", b"analytics.lastDeepLink",
                  b"analytics.attribution", b"analytics.deepLink")
+FEATURE_BRIDGE = (b"features.setFloating", b"features.openWeb", b"features.share", b"qr.create",
+                  b"qr.poll", b"qr.confirm", b"qr.pick", b"ads.showBanner", b"ads.hideBanner",
+                  b"ads.loadAppOpen", b"ads.showAppOpen")
 
 
 def editor(unity: Path, cwd: Path, *args):
@@ -108,8 +111,8 @@ def check_android(aar: Path, jar: Path):
                     "Android bridge does not implement the first release contract")
             code += b"".join(compiled.read(n) for n in compiled.namelist()
                              if n.startswith(bridge[:-6] + "$") and n.endswith(".class"))
-            require(all(key in code for key in ADJUST_BRIDGE + (b"analytics.adid",)),
-                    "Android bridge lacks the Adjust contract")
+            require(all(key in code for key in ADJUST_BRIDGE + FEATURE_BRIDGE + (b"analytics.adid",)),
+                    "Android bridge lacks the required native bridge commands")
         # Older builds use the same SDK version but leave Google's pre-Application initializer active.
         require("AndroidManifest.xml" in bundle.namelist(), "Android manifest missing from AAR")
         app = ET.fromstring(bundle.read("AndroidManifest.xml"))
@@ -143,8 +146,8 @@ def stage(directory: Path, dll: Path, ios: Path, maven: Path):
     prep_pods(ios / PODSPEC.name, directory / "Editor/NicePlayDependencies.xml")
     for variant, source in libs.items():
         code = (source / SDK).read_bytes()
-        require(all(key in code for key in ADJUST_BRIDGE + (b"adjustClientVersion",)),
-                f"iOS {variant} lacks the Adjust contract")
+        require(all(key in code for key in ADJUST_BRIDGE + FEATURE_BRIDGE + (b"adjustClientVersion",)),
+                f"iOS {variant} lacks the required native bridge commands")
         copy_file(source / SDK, directory / f"Native~/{variant}/libNicePlaySDK.a")
     for source, name in ((dll, f"Runtime/{DLL}"), (aar, "Plugins/Android/niceplay-sdk.aar"),
                          (jar, "Plugins/Android/niceplay-core.jar")):

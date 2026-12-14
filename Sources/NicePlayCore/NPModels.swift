@@ -46,6 +46,9 @@ public struct NPLoginChannel {
 public struct NPAdsConfig {
     public let enabled: Bool
     public let admobAppId: String
+    public let bannerUnitId: String
+    public let appOpenUnitId: String
+    public let appOpenIntervalSeconds: Int
     public let rewardedUnitId: String
     public let interstitialUnitId: String
     public let interstitialProtectLevel: Int
@@ -63,6 +66,11 @@ public struct NPAdsConfig {
         let j = json ?? [:]
         enabled = j.bool("enabled")
         admobAppId = j.str("admobAppId")
+        bannerUnitId = j.str("bannerUnitId").trimmingCharacters(in: .whitespacesAndNewlines)
+        appOpenUnitId = j.str("appOpenUnitId").trimmingCharacters(in: .whitespacesAndNewlines)
+        let interval = j["appOpenIntervalSeconds"]
+        let zero = NPAdjustPolicy.boolean(interval) == nil && (interval as? NSNumber)?.stringValue == "0"
+        appOpenIntervalSeconds = zero ? 0 : NPAdjustPolicy.positiveVersion(interval) ?? 300
         rewardedUnitId = j.str("rewardedUnitId")
         interstitialUnitId = j.str("interstitialUnitId")
         interstitialProtectLevel = j.int("interstitialProtectLevel")
@@ -81,6 +89,12 @@ public struct NPAdsConfig {
 public struct NPPrivacyConfig {
     public let privacyPolicyUrl: String
     public let termsUrl: String
+    public let floatingEnabled: Bool
+    public let embeddedWebEnabled: Bool
+    public let shareEnabled: Bool
+    public let qrLoginEnabled: Bool
+    public let activityUrl: String
+    public let webAllowedHosts: [String]
     public let supportUrl: String
     public let supportEmail: String
     public let consentEnabled: Bool
@@ -100,6 +114,12 @@ public struct NPPrivacyConfig {
         let j = json ?? [:]
         privacyPolicyUrl = j.str("privacyPolicyUrl")
         termsUrl = j.str("termsUrl")
+        floatingEnabled = NPAdjustPolicy.boolean(j["floatingEnabled"]) == true
+        embeddedWebEnabled = NPAdjustPolicy.boolean(j["embeddedWebEnabled"]) == true
+        shareEnabled = NPAdjustPolicy.boolean(j["shareEnabled"]) == true
+        qrLoginEnabled = NPAdjustPolicy.boolean(j["qrLoginEnabled"]) == true
+        activityUrl = j.str("activityUrl")
+        webAllowedHosts = j.strings("webAllowedHosts").map { $0.lowercased() }.filter(NPAdjustPolicy.validHost)
         supportUrl = j.str("supportUrl")
         supportEmail = j.str("supportEmail")
         consentEnabled = j.bool("consentEnabled", true)

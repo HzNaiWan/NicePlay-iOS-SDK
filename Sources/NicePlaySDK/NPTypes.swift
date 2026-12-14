@@ -56,6 +56,8 @@ public struct NPRewardResult {
 
 /// 广告状态变化，交给 `NicePlay.ads.onAdEvent`。用来刷新“看广告”按钮、在广告期间暂停游戏和声音。
 public struct NPAdEvent {
+    public static let formatBanner = "banner"
+    public static let formatAppOpen = "app_open"
     public static let formatRewarded = "rewarded"
     public static let formatInterstitial = "interstitial"
 
@@ -72,7 +74,7 @@ public struct NPAdEvent {
     /// 广告关闭，游戏可以恢复
     public static let closed = "closed"
 
-    /// `formatRewarded` 或 `formatInterstitial`
+    /// rewarded、interstitial、banner 或 app_open
     public let format: String
     public let event: String
     /// 展示时传的广告位名称；加载类事件为空串

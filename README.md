@@ -144,32 +144,72 @@ await NicePlay.ads.showInterstitial(placement: "level_end")   // 被策略拦下
 
 什么时候能出广告（新手保护、间隔、每日上限、去广告）都在后台“广告配置”里设置。
 
+#### 横幅与开屏
+
+后台启用广告，并按需配置 `bannerUnitId`、`appOpenUnitId` 和 `appOpenIntervalSeconds`。两类广告沿用广告授权与去广告权益。广告位留空时对应功能关闭。以下调用分别放在游戏自己的页面或前台事件里，不能用广告完成作为登录条件。
+
+```swift
+let shown = await NicePlay.ads.showBanner(top: false) // true 放在顶部
+NicePlay.ads.hideBanner()                          // 离开页面时调用
+
+// 预加载与实际展示分开调用
+let loaded = await NicePlay.ads.loadAppOpen()
+let displayed = await NicePlay.ads.showAppOpen(placement: "lobby")
+```
+
+- 横幅同一时间只保留一个，重载会先关闭旧横幅。展示位置是 `top` 或 `bottom`。首次加载成功返回 true，失败或超时返回 false。宿主为横幅预留空间。
+- 开屏仅在前台显式展示。未就绪、其他全屏广告正在展示、间隔未到时返回 false。展示并正常关闭后返回 true。每个前台周期最多成功一次，跨周期默认间隔 300 秒，0 表示只限制每个前台周期一次。加载超过四小时的素材不能再展示。
+- 广告回调的 `format` 为 `banner` 或 `app_open`。收入由原生回调按授权和当前 Adjust 规则处理，游戏无需重复转发。仅全屏广告按需暂停游戏。
+
 ### 6. 隐私
 
 `start` 会按顺序处理：隐私政策同意、数据使用同意弹窗（按地区）、“允许跟踪”询问（后台“隐私配置”里开启）。这些状态与单独的分析授权共同决定是否可转发数据。
 
 - `NicePlay.privacy.isPrivacyOptionsRequired` 为 true 时，在设置界面提供“隐私设置”按钮，调 `await NicePlay.privacy.showPrivacyOptions()`。用了账号中心的话，里面已经有。
 - 隐私政策、用户协议、客服入口：`openPrivacyPolicy()`、`openTerms()`、`openSupport()`。
-- 后台把协议版本号调高后，SDK 会在下次 `start` 时让玩家重新同意，游戏不用处理。
+- 后台提高协议版本号后，SDK 在下次 `start` 时重新征求协议同意。宿主须重新核对并设置两项统计授权。
 - 后台开了“韩国条款页”时，韩国地区的玩家看到逐项开关的条款页（地区取 `NicePlayOptions.region`，没填用设备地区）。推送两项的结果用 `NicePlay.privacy.pushConsent`、`nightPushConsent` 读取，游戏设置里的开关用 `setPushConsent(_:nightPushConsent:)` 修改。SDK 只记录和同步同意，发不发推送由游戏自己的推送服务按这个结果决定。
 
 ### 7. 授权与 Adjust
 
 每次启动分别读取 Firebase 和 Adjust 的真实授权并设置。改变选择时再次调用 `NicePlay.analytics.setConsent(firebase:adjust:)`，同时传两个当前值。ATT 需要已授权。启用 UMP 时，本次更新须成功且允许请求。不要让其他插件提前启动同一服务或重复记录事件。
 
-- 云端按平台和环境配置。仅当启动响应没有 `adjust` 字段时才使用本地应用令牌和普通事件映射。云端禁用、配置无效或环境不一致时停止转发。
+- 云端按平台和环境配置。启动响应缺少 `adjust`、云端禁用、配置无效或环境不一致时停止转发。
 - `NicePlay.analytics.onAttributionChanged` 接收异步快照，`attribution` 与 `adid` 可用于读取当前值。未授权或尚未取得时可能为空。
 - Universal Links 从 AppDelegate 或 SceneDelegate 转给 `NicePlay.analytics.handleDeepLink(url.absoluteString)`。只接收已登记的 HTTPS 域名。用 `onDeepLink` 接收链接和延迟标记，业务自行校验路由，不记录原始 URL。
 - 购买收入只使用云端 CLIENT 或 S2S 的一条路径。CLIENT 校验订单状态、实付金额和币种、环境与付款时的配置版本。普通事件不可使用购买或首购令牌。
 
-### 8. 其他
+### 8. 悬浮入口、活动、客服与系统分享
+
+`init.privacy` 中 `floatingEnabled`、`embeddedWebEnabled`、`shareEnabled`、`qrLoginEnabled` 默认均为 false。宿主在启动流程完成后显式调用这些能力。所有入口均在主线程调用。
+
+```swift
+NicePlay.features.setFloating(visible: true)    // 在线登录后显示，传 false 隐藏
+NicePlay.features.openWeb(.activity)
+NicePlay.privacy.openSupport()
+let outcome = try await NicePlay.features.share(type: .link, value: "https://example.org/game", text: "Play")
+```
+
+悬浮按钮位于宿主根视图，可拖动到安全区内，点击打开账号中心。不会申请系统悬浮权限。退出登录、切换玩家或重新启动 SDK 时清理按钮。
+
+活动页使用 `activityUrl`，客服使用 `supportUrl`。启用内嵌时，入口仅接受 `webAllowedHosts` 精确列出的 HTTPS 域名，不允许端口、账号、查询参数或片段。名单为空时不打开内嵌页。禁止跨源导航及新窗口，页面可通过顶层 `window.NicePlay.postMessage("close")` 关闭。页面顶部保留关闭按钮，导航超时后自动退出。内嵌网页不接收玩家身份或登录令牌。关闭内嵌功能时，客服保留独立的安全 HTTPS 外链或邮箱入口。隐私政策和用户协议不注入脚本。
+
+分享图片或视频时，将宿主准备的普通文件放在 Documents 或 Library/Caches 下的 `niceplay-share/` 子目录，再以 `.image` 或 `.video` 传入绝对路径或本地文件 URL。Unity 可在 `Application.persistentDataPath` 或 `Application.temporaryCachePath` 下创建该子目录。文件上限 256 MiB。系统分享面板关闭后再清理文件。仅已完成的 AirDrop 返回 `SHARED`，其他已交给系统的结果返回 `HANDED_OFF`，玩家取消返回 `CANCELLED`。无效内容或系统错误会抛出异常。不能据此认定对方已经查看或授予奖励。
+
+### 9. 扫码登录
+
+1. 在待登录设备调用 `let ticket = try await NicePlay.qr.create()`，仅将 `ticket.qrText` 渲染为二维码，在 `ticket.expiresIn` 秒后隐藏。不要记录二维码原文或将它放入分享链接。新建、切号或重启后不能继续使用旧轮询凭据。
+2. 已登录、已绑定第三方账号的设备可调用 `try await NicePlay.qr.pick()`，从系统选择器选取一张含单个二维码的图片。也可把宿主扫码器识别的原文传给 `try await NicePlay.qr.confirm(qrText: raw)`。两种方式均弹出本机确认，允许登录返回 true，主动拒绝返回 false，取消选图或识别失败抛错。SDK 不申请全相册或相机访问。
+3. 待登录设备低频串行调用 `try await NicePlay.qr.poll()`。仅 `.pending` 继续等待，`.denied` 和 `.expired` 停止轮询，`.approved` 通过正常登录生命周期触发 `NicePlay.onLogin`。不要再主动调用一次登录。用户切换账号后重新核对统计选择与角色存档。
+
+### 10. 其他
 
 ```swift
 let notices = try await NicePlay.notices()                    // 公告，popup 为 true 的建议登录后自动弹
 let gift = try await NicePlay.redeemGift(code: "ABCD1234")    // 仅客户端发道具的游戏用
 NicePlay.analytics.trackEvent("Adjust 事件令牌")
 NicePlay.analytics.onEvent = { name, params in }              // SDK 内置事件（np_login、np_enter_game 等），可转发给自己的数据平台
-NicePlay.ads.onAdEvent = { event in }                         // 广告状态：shown 时暂停游戏和声音，closed 时恢复
+NicePlay.ads.onAdEvent = { event in }                         // 全屏广告 shown 时暂停游戏和声音，closed 时恢复
 NicePlay.openAppSettings()                                    // 打开系统里本应用的设置页
 NicePlay.requestReview()                                      // 请玩家评分：系统评分窗口，是否弹出由系统决定
 NicePlay.reportError(code: "LOAD_SAVE", message: "存档读取失败")   // 进后台“错误日志”，不要带令牌和个人信息

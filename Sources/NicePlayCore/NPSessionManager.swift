@@ -78,6 +78,15 @@ public final class NPSessionManager: @unchecked Sendable {
                                  binds: [NPBind(authType: NPAuthType.guest, nickname: "", avatar: "")], offline: true))
     }
 
+    /// 只接收轮询接口成功返回的登录对象，并拒绝跨会话的迟到结果。
+    public func acceptQRLogin(_ response: NPQRPoll, expectedToken: String?) throws -> NPUser {
+        guard response.status == .approved, let user = response.login,
+              currentUser?.token == expectedToken else {
+            throw NPError(NPErrorCode.notLoggedIn, "QR login session changed")
+        }
+        return save(user)
+    }
+
     public func loginThird(_ credential: NPCredential) async throws -> NPUser { save(try await api.loginThird(credential)) }
 
     /// 当前是离线状态时尝试补登录。

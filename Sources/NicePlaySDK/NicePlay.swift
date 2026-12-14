@@ -39,6 +39,9 @@ public enum NicePlay {
     public private(set) static var pay: NPPay!
     /// 广告
     public private(set) static var ads: NPAds!
+    public private(set) static var features: NPFeatures!
+    public private(set) static var qr: NPQRLogin!
+    static var featuresReady: Bool { started && privacy.started && privacy.isAgreementAccepted }
     /// 隐私合规
     public private(set) static var privacy: NPPrivacy!
     /// 归因与事件
@@ -89,6 +92,8 @@ public enum NicePlay {
         NPLog.i("init: sdk \(config.sdkVersion), appId \(options.appId), server \(options.baseURL), bundle \(Bundle.main.bundleIdentifier ?? ""), debug \(options.debug)")
         let api = NPAPI(client: client)
         self.api = api
+        features = NPFeatures()
+        qr = NPQRLogin(api: api)
         session = NPSessionManager(api: api, store: store)
         errors = NPErrorReporter(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
         let uploader = NPLogUploader(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
@@ -136,6 +141,7 @@ public enum NicePlay {
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
+                ads.didEnterBackground()
                 guard started, privacy.started else { return }
                 // 向系统多要一点后台时间，把攒着的错误日志发出去
                 let task = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
@@ -177,6 +183,8 @@ public enum NicePlay {
 
     private static func runStart(from presenter: UIViewController?) async throws {
         started = false
+        features.reset()
+        qr.reset()
         privacy.started = false
         api.client.deviceId = ""
         applyPermissions(resetAds: true)
@@ -497,8 +505,16 @@ public enum NicePlay {
     /// 登录成功后的统一收尾。
     /// 登录到的账号还在注销冷静期内、并且这次登录是玩家看着屏幕发起的（`interactive`）时，先问玩家要不要撤销，再把结果交给游戏。
     @discardableResult
+    static func finishQRLogin(_ response: NPQRPoll, expectedToken: String?) async throws {
+        guard featuresReady, initConfig.privacy.qrLoginEnabled else { throw NPError(NPErrorCode.busy, "QR login unavailable") }
+        let user = try session.acceptQRLogin(response, expectedToken: expectedToken)
+        resumeAutomaticLogin = false
+        _ = await finishLogin(user, from: nil, interactive: true)
+    }
+
     private static func finishLogin(_ user: NPUser, from presenter: UIViewController?, interactive: Bool) async -> NPUser {
         guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return user }
+        qr.reset()
         analytics.selectPlayer(user.userId)
         var result = user
         if user.isDeletionPending && !user.offline && interactive && (presenter ?? NPDialogs.topViewController()) != nil {
@@ -518,6 +534,7 @@ public enum NicePlay {
 
     private static func deliverLogin(_ user: NPUser) async {
         if !lastUserId.isEmpty && !user.userId.isEmpty && lastUserId != user.userId {
+            features.reset()
             // 换了玩家：上一个玩家的权益和角色不能带过来
             pay.onLogout()
             await roles.clear()
@@ -557,6 +574,8 @@ public enum NicePlay {
     }
 
     private static func afterLogout() {
+        features.reset()
+        qr.reset()
         lastUserId = ""
         resumeAutomaticLogin = false
         Task { await roles.clear() }
@@ -597,7 +616,7 @@ public enum NicePlay {
             await errors.flush()
             if started { await refreshLogPolicy() }
         }
-        if privacy.started { ads.preload() }
+        if privacy.started { ads.didBecomeActive(); ads.preload() }
     }
 
     /// 问服务器要不要上传详细日志。要传的话每隔一会儿传一批，到期自己停。

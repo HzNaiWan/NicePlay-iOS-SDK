@@ -165,7 +165,8 @@ public final class NPPrivacy {
     /// 打开客服页面；没配页面但配了客服邮箱时打开邮件应用。
     @discardableResult
     public func openSupport() -> Bool {
-        if !config.supportUrl.isEmpty { return open(config.supportUrl) }
+        if config.embeddedWebEnabled { return NicePlay.features.openWeb(.support) }
+        if !config.supportUrl.isEmpty { return NPFeatureRules.shareURL(config.supportUrl) != nil && open(config.supportUrl) }
         if !config.supportEmail.isEmpty { return open("mailto:" + config.supportEmail) }
         return false
     }

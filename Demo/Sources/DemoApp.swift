@@ -1,4 +1,6 @@
 import SwiftUI
+import CoreImage
+import UniformTypeIdentifiers
 #if canImport(NicePlayCore)
 // Preview：用假数据查看 SDK 自带界面的入口，只给示例应用用；游戏接入时写 import NicePlaySDK 就够了
 @_spi(Preview) import NicePlaySDK
@@ -181,6 +183,7 @@ struct ContentView: View {
                         Button("Rate this game") { model.add("requestReview: \(NicePlay.requestReview())") }
                         Button("Open app settings") { NicePlay.openAppSettings() }
                     }
+                    FeatureControls(model: model)
                     #if canImport(NicePlayCore)
                     // 用假数据直接看 SDK 自带的各个界面，对照设计稿检查样式
                     Group {
@@ -205,5 +208,94 @@ struct ContentView: View {
             }
         }
         #endif
+    }
+}
+
+/// 仅显示当前二维码，不把它、轮询凭证或相册原文写入日志。
+private struct FeatureControls: View {
+    @ObservedObject var model: DemoModel
+    @State private var qr: UIImage?
+    @State private var expires: Date?
+    @State private var scan = ""
+    @State private var importing = false
+
+    var body: some View {
+        Group {
+            Divider()
+            Button("Show account shortcut") { model.add("floating = \(NicePlay.features.setFloating(visible: true))") }
+            Button("Hide account shortcut") { _ = NicePlay.features.setFloating(visible: false) }
+            Button("Activity page") { model.add("opened = \(NicePlay.features.openWeb(.activity))") }
+            Button("Support") { model.add("support = \(NicePlay.privacy.openSupport())") }
+            Button("Share link") {
+                model.run("share") { try await NicePlay.features.share(type: .link, value: "https://example.org/game").rawValue }
+            }
+            Button("Share a photo or video file") { importing = true }
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .movie]) { selection in
+                    guard let file = try? selection.get() else { model.add("Selection cancelled"); return }
+                    model.run("share") {
+                        guard file.startAccessingSecurityScopedResource() else { throw NPError(NPErrorCode.badRequest, "File unavailable") }
+                        defer { file.stopAccessingSecurityScopedResource() }
+                        let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                        let directory = cache.appendingPathComponent("niceplay-share", isDirectory: true)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        let temporary = directory.appendingPathComponent(UUID().uuidString)
+                            .appendingPathExtension(file.pathExtension)
+                        try FileManager.default.copyItem(at: file, to: temporary)
+                        defer { try? FileManager.default.removeItem(at: temporary) }
+                        let type: NPShareType = UTType(filenameExtension: file.pathExtension)?.conforms(to: .movie) == true ? .video : .image
+                        return try await NicePlay.features.share(type: type, value: temporary.path).rawValue
+                    }
+                }
+        }
+        Group {
+            Button("Create sign-in QR") {
+                model.run("create QR") {
+                    qr = nil
+                    let ticket = try await NicePlay.qr.create()
+                    let filter = CIFilter(name: "CIQRCodeGenerator")
+                    filter?.setValue(Data(ticket.qrText.utf8), forKey: "inputMessage")
+                    guard let output = filter?.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+                          let image = CIContext().createCGImage(output, from: output.extent) else {
+                        throw NPError(NPErrorCode.badResponse, "QR unavailable")
+                    }
+                    qr = UIImage(cgImage: image)
+                    expires = Date().addingTimeInterval(TimeInterval(ticket.expiresIn))
+                    return "Expires in \(ticket.expiresIn)s"
+                }
+            }
+            if let qr, let expires {
+                Image(uiImage: qr).interpolation(.none).resizable().frame(width: 200, height: 200)
+                    .padding(16).background(Color.white).privacySensitive()
+                    .task(id: expires) {
+                        do { try await Task.sleep(nanoseconds: UInt64(max(0, expires.timeIntervalSinceNow) * 1_000_000_000)) }
+                        catch { return }
+                        self.qr = nil
+                    }
+            }
+            Button("Poll sign-in status") {
+                model.run("poll QR") {
+                    let status = try await NicePlay.qr.poll()
+                    if status != .pending { qr = nil }
+                    return status.rawValue
+                }
+            }
+            Button("Review QR from Photos") {
+                model.run("photo QR") { try await NicePlay.qr.pick() ? "Approved" : "Denied" }
+            }
+            SecureField("QR text from host scanner", text: $scan).textFieldStyle(.roundedBorder)
+            Button("Review scanned QR") {
+                let input = scan
+                scan = ""
+                model.run("scan QR") { try await NicePlay.qr.confirm(qrText: input) ? "Approved" : "Denied" }
+            }
+            Divider()
+        }
+        Group {
+            Button("Show banner at top") { model.run("banner") { "shown=\(await NicePlay.ads.showBanner(top: true))" } }
+            Button("Show banner at bottom") { model.run("banner") { "shown=\(await NicePlay.ads.showBanner())" } }
+            Button("Hide banner") { _ = NicePlay.ads.hideBanner() }
+            Button("Preload app open") { model.run("app open") { "loaded=\(await NicePlay.ads.loadAppOpen())" } }
+            Button("Show app open") { model.run("app open") { "shown=\(await NicePlay.ads.showAppOpen(placement: "demo"))" } }
+        }
     }
 }

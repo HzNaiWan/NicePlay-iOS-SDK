@@ -1,7 +1,7 @@
 import UIKit
 import GoogleMobileAds
 
-/// 广告（AdMob 激励视频与插屏）。通过 `NicePlay.ads` 使用。
+/// 广告（AdMob 激励视频、插屏、横幅与开屏）。通过 `NicePlay.ads` 使用。
 ///
 /// 什么时候能出广告由后台配置决定（新手保护、间隔、每日上限、去广告），SDK 在本地判断。
 /// 游戏只需要在合适的时机调用 show，并在玩家每通过一关后调用 `setPassedLevel`。
@@ -21,6 +21,15 @@ public final class NPAds: NSObject {
     private var mobileAdsReady = false
     private var rewarded: RewardedAd?
     private var interstitial: InterstitialAd?
+    private var banner: BannerView?
+    private var bannerPlacement = ""
+    private var bannerCompletion: CheckedContinuation<Bool, Never>?
+    private var bannerTimeout: Task<Void, Never>?
+    private var appOpen: AppOpenAd?
+    private var appOpenPolicy = NPAppOpenPolicy()
+    private var openLoadedAt: TimeInterval = 0
+    private var displayTicket = 0
+    private var loadingOpen = false
     private var loadingRewarded = false
     private var loadingInterstitial = false
     private var rewardedFailures = 0
@@ -29,7 +38,9 @@ public final class NPAds: NSObject {
     private var showing: Showing?
 
     private struct Showing {
-        let rewardedFormat: Bool
+        let format: String
+        var rewardedFormat: Bool { format == NPAdEvent.formatRewarded }
+        var presented = false
         let placement: String
         var earned = false
         var item = ""
@@ -76,6 +87,7 @@ public final class NPAds: NSObject {
     func invalidateConsent() {
         generation += 1
         started = false
+        clearDisplayAds()
         rewarded = nil
         interstitial = nil
         loadingRewarded = false
@@ -200,7 +212,7 @@ public final class NPAds: NSObject {
         }
         ad.fullScreenContentDelegate = self
         return try await withCheckedThrowingContinuation { continuation in
-            showing = Showing(rewardedFormat: true, placement: placement) { [weak self] state, error in
+            showing = Showing(format: NPAdEvent.formatRewarded, placement: placement) { [weak self] state, error in
                 self?.loadRewarded()
                 if let error = error {
                     continuation.resume(throwing: NPError(NPErrorCode.ad, "Rewarded ad failed to show: \((error as NSError).code) \(error.localizedDescription)"))
@@ -251,7 +263,7 @@ public final class NPAds: NSObject {
         }
         ad.fullScreenContentDelegate = self
         return await withCheckedContinuation { continuation in
-            showing = Showing(rewardedFormat: false, placement: placement) { [weak self] _, error in
+            showing = Showing(format: NPAdEvent.formatInterstitial, placement: placement) { [weak self] _, error in
                 self?.loadInterstitial()
                 continuation.resume(returning: error == nil)
             }
@@ -259,20 +271,155 @@ public final class NPAds: NSObject {
         }
     }
 
-    /// 玩家买了去广告后丢掉已加载的插屏。
+    private var mayLoadDisplayAds: Bool {
+        started && mobileAdsReady && config.enabled && !policy.adsRemoved && NicePlay.privacy.canRequestAds
+    }
+
+    private func clearDisplayAds() {
+        displayTicket += 1
+        loadingOpen = false
+        appOpen = nil
+        hideBanner()
+    }
+
+    func didEnterBackground() {
+        appOpenPolicy.didEnterBackground()
+        banner?.isHidden = true
+    }
+
+    func didBecomeActive() {
+        if mayLoadDisplayAds && bannerCompletion == nil { banner?.isHidden = false }
+    }
+
+    /// 同一时间只展示一条横幅，重复请求先销毁旧横幅；不自动在游戏页面间迁移。
+    @discardableResult
+    public func showBanner(top: Bool = false, from presenter: UIViewController? = nil) async -> Bool {
+        guard mayLoadDisplayAds, !config.bannerUnitId.isEmpty, showing == nil,
+              UIApplication.shared.applicationState == .active,
+              let host = presenter ?? NPDialogs.topViewController(), host.presentedViewController == nil,
+              host.presentingViewController == nil, host.viewIfLoaded?.window != nil else { return false }
+        hideBanner()
+        let view = BannerView(adSize: AdSizeBanner)
+        let unit = config.bannerUnitId
+        banner = view
+        bannerPlacement = top ? "top" : "bottom"
+        view.adUnitID = unit
+        view.rootViewController = host
+        view.isHidden = true
+        view.delegate = self
+        view.translatesAutoresizingMaskIntoConstraints = false
+        host.view.addSubview(view)
+        let safe = host.view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            view.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            top ? view.topAnchor.constraint(equalTo: safe.topAnchor) : view.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        ])
+        view.paidEventHandler = { [weak self, weak view] value in
+            Task { @MainActor in
+                guard let self, let view, view === self.banner, self.mayLoadDisplayAds else { return }
+                self.analytics.trackAdRevenue(value: value.value.doubleValue, currency: value.currencyCode,
+                    network: view.responseInfo?.loadedAdNetworkResponseInfo?.adSourceName, adUnit: unit, placement: self.bannerPlacement)
+            }
+        }
+        return await withCheckedContinuation { continuation in
+            bannerCompletion = continuation
+            bannerTimeout = Task { @MainActor [weak self, weak view] in
+                do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
+                guard let self, let view, self.banner === view, self.bannerCompletion != nil else { return }
+                self.closeBanner(failed: true)
+            }
+            view.load(Request())
+        }
+    }
+
+    @discardableResult
+    public func hideBanner() -> Bool {
+        closeBanner(failed: false)
+        return true
+    }
+
+    private func closeBanner(failed: Bool) {
+        guard let view = banner else { return }
+        banner = nil
+        bannerTimeout?.cancel()
+        bannerTimeout = nil
+        view.delegate = nil
+        view.paidEventHandler = nil
+        view.removeFromSuperview()
+        let waiter = bannerCompletion
+        bannerCompletion = nil
+        waiter?.resume(returning: false)
+        emit(NPAdEvent.formatBanner, failed ? NPAdEvent.loadFailed : NPAdEvent.closed, bannerPlacement)
+    }
+
+    /// 仅显式预加载。未初始化、失败或超时均返回 false，不等待网络完成来放行登录。
+    @discardableResult
+    public func loadAppOpen() async -> Bool {
+        guard mayLoadDisplayAds, !config.appOpenUnitId.isEmpty, !loadingOpen else { return false }
+        if appOpen != nil && ProcessInfo.processInfo.systemUptime - openLoadedAt < 14_400 { return true }
+        appOpen = nil
+        let ticket = displayTicket
+        let unit = config.appOpenUnitId
+        loadingOpen = true
+        let ok = await NPConsentUpdate.run(timeout: 12_000_000_000) {
+            let ad = try await AppOpenAd.load(with: unit, request: Request())
+            guard !Task.isCancelled, self.displayTicket == ticket, self.mayLoadDisplayAds else { return }
+            self.appOpen = ad
+            self.openLoadedAt = ProcessInfo.processInfo.systemUptime
+        }
+        guard ticket == displayTicket else { return false }
+        loadingOpen = false
+        let ready = ok && appOpen != nil && mayLoadDisplayAds
+        if !ready { appOpen = nil }
+        emit(NPAdEvent.formatAppOpen, ready ? NPAdEvent.loaded : NPAdEvent.loadFailed)
+        return ready
+    }
+
+    /// 显式展示，未就绪直接放行。只有收到真实的展示和关闭两个回调才返回 true。
+    @discardableResult
+    public func showAppOpen(placement: String, from presenter: UIViewController? = nil) async -> Bool {
+        guard mayLoadDisplayAds, showing == nil, let ad = appOpen,
+              UIApplication.shared.applicationState == .active,
+              appOpenPolicy.canShow(loaded: openLoadedAt, now: ProcessInfo.processInfo.systemUptime, interval: config.appOpenIntervalSeconds),
+              let host = presenter ?? NPDialogs.topViewController(), host.presentedViewController == nil,
+              host.presentingViewController == nil, host.viewIfLoaded?.window != nil else { return false }
+        appOpen = nil
+        do { try ad.canPresent(from: host) } catch {
+            emit(NPAdEvent.formatAppOpen, NPAdEvent.showFailed, placement)
+            return false
+        }
+        let unit = config.appOpenUnitId
+        let ticket = displayTicket
+        ad.paidEventHandler = { [weak self, weak ad] value in
+            Task { @MainActor in
+                guard let self, self.displayTicket == ticket, self.mayLoadDisplayAds else { return }
+                self.analytics.trackAdRevenue(value: value.value.doubleValue, currency: value.currencyCode,
+                    network: ad?.responseInfo.loadedAdNetworkResponseInfo?.adSourceName, adUnit: unit, placement: placement)
+            }
+        }
+        ad.fullScreenContentDelegate = self
+        return await withCheckedContinuation { continuation in
+            showing = Showing(format: NPAdEvent.formatAppOpen, placement: placement) { state, error in
+                continuation.resume(returning: state.presented && error == nil)
+            }
+            ad.present(from: host)
+        }
+    }
+
+    /// 去广告后清理插屏、开屏和横幅。
     func onAdsRemovedChanged(_ removed: Bool) {
         policy.adsRemoved = removed
-        if removed { interstitial = nil }
+        if removed { interstitial = nil; clearDisplayAds() }
     }
 
     private func finishShowing(_ error: Error?) {
         guard let state = showing else { return }
         showing = nil
         if let error = error {
-            errors.add(type: NPErrorReporter.LogType.ad, code: "\(state.rewardedFormat ? "REWARDED" : "INTERSTITIAL")_SHOW_\((error as NSError).code)",
+            errors.add(type: NPErrorReporter.LogType.ad, code: "\(state.format.uppercased())_SHOW_\((error as NSError).code)",
                        message: error.localizedDescription, detail: "placement=\(state.placement)")
         }
-        let format = state.rewardedFormat ? NPAdEvent.formatRewarded : NPAdEvent.formatInterstitial
+        let format = state.format
         if error == nil {
             if state.rewardedFormat && state.earned {
                 analytics.builtin(NPEvents.adRewarded, ["placement": state.placement])
@@ -286,15 +433,38 @@ public final class NPAds: NSObject {
     }
 }
 
+extension NPAds: BannerViewDelegate {
+    public func bannerViewDidReceiveAd(_ bannerView: BannerView) {
+        guard bannerView === banner else { return }
+        guard mayLoadDisplayAds, UIApplication.shared.applicationState == .active,
+              bannerView.window != nil else { closeBanner(failed: true); return }
+        bannerTimeout?.cancel()
+        bannerTimeout = nil
+        bannerView.isHidden = false
+        let waiter = bannerCompletion
+        bannerCompletion = nil
+        waiter?.resume(returning: true)
+        emit(NPAdEvent.formatBanner, NPAdEvent.loaded, bannerPlacement)
+        if banner === bannerView { emit(NPAdEvent.formatBanner, NPAdEvent.shown, bannerPlacement) }
+    }
+
+    public func bannerView(_ bannerView: BannerView, didFailToReceiveAdWithError error: Error) {
+        if bannerView === banner { closeBanner(failed: true) }
+    }
+}
+
 extension NPAds: FullScreenContentDelegate {
     public nonisolated func adWillPresentFullScreenContent(_ ad: FullScreenPresentingAd) {
         Task { @MainActor in
-            guard let state = self.showing else { return }
-            if !state.rewardedFormat {
+            guard let state = self.showing, !state.presented else { return }
+            self.showing?.presented = true
+            if state.format == NPAdEvent.formatAppOpen {
+                self.appOpenPolicy.didShow(now: ProcessInfo.processInfo.systemUptime)
+            } else if state.format == NPAdEvent.formatInterstitial {
                 self.policy.recordInterstitialShown()
                 self.analytics.builtin(NPEvents.adInterstitialShown, ["placement": state.placement])
             }
-            self.emit(state.rewardedFormat ? NPAdEvent.formatRewarded : NPAdEvent.formatInterstitial, NPAdEvent.shown, state.placement)
+            self.emit(state.format, NPAdEvent.shown, state.placement)
         }
     }
 

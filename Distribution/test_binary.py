@@ -164,7 +164,7 @@ class DistributionTests(unittest.TestCase):
                 lib["SupportedPlatformVariant"] = "simulator"
             self.libraries.append(lib)
             framework = self.xc / key / lib["LibraryPath"]
-            b.write(framework / b.SDK, key + " adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE).decode())
+            b.write(framework / b.SDK, key + " adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE + u.FEATURE_BRIDGE).decode())
             b.write(framework / "Modules/NicePlaySDK.swiftmodule/arm64.swiftinterface", "// binary interface")
         (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries}))
         b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
@@ -178,7 +178,7 @@ class DistributionTests(unittest.TestCase):
         classes = BytesIO()
         with zipfile.ZipFile(classes, "w") as f:
             f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"analytics.setConsent privacy.requestConsent analytics.adid")
-            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge$1.class", b" ".join(u.ADJUST_BRIDGE))
+            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge$1.class", b" ".join(u.ADJUST_BRIDGE + u.FEATURE_BRIDGE))
         with zipfile.ZipFile(self.aar, "w") as f:
             f.writestr("classes.jar", classes.getvalue())
             f.writestr("AndroidManifest.xml", '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -259,5 +259,12 @@ class DistributionTests(unittest.TestCase):
         framework = self.xc / "ios-arm64/NicePlaySDK.framework"
         b.write(framework / b.SDK, "analytics.setConsent legacyStorageBaseUrl")
         b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
-        with self.assertRaisesRegex(ValueError, "lacks the Adjust contract"):
+        with self.assertRaisesRegex(ValueError, "lacks the required native bridge commands"):
+            self.stage()
+
+    def test_old_ios_analytics_only_binary_rejected(self):
+        framework = self.xc / "ios-arm64/NicePlaySDK.framework"
+        b.write(framework / b.SDK, "adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE).decode())
+        b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
+        with self.assertRaisesRegex(ValueError, "lacks the required native bridge commands"):
             self.stage()
