@@ -14,20 +14,28 @@ final class AdjustTests: XCTestCase {
     private func resolve(_ value: Any?, sandbox: Bool = false) -> NPAdjustPolicy? {
         var raw: [String: Any] = [:]
         if let value { raw["adjust"] = value }
-        return .resolve(raw: raw, sandbox: sandbox, appToken: "local1234567", purchaseToken: "local1",
-                        events: [NPEvents.login: "local2", NPAdjustPolicy.firstPurchase: "local3"],
-                        attribution: false, hosts: [])
+        return .resolve(raw: raw, sandbox: sandbox)
     }
 
-    func testAbsentConfigOnlyUsesLocalWhenFieldIsAbsent() throws {
-        let local = try XCTUnwrap(resolve(nil))
-        XCTAssertEqual(local.version, 0)
-        XCTAssertFalse(local.reportToServer)
-        XCTAssertTrue(local.allowsEvent("custom"))
-        XCTAssertFalse(local.allowsEvent("local1"))
-        XCTAssertFalse(local.allowsEvent("LOCAL1"))
-        XCTAssertEqual(local.purchase, .off)
-        XCTAssertFalse(local.allowsEvent("local3"))
+    func testWithdrawalSurvivesRestartUntilMatchingPlayerAcknowledged() {
+        let store = NPMemoryStore()
+        let first = NPAdjustWithdrawals(store: store)
+        first.mark("player-a")
+        first.mark("")
+        let restarted = NPAdjustWithdrawals(store: store)
+        XCTAssertTrue(restarted.pending("player-a"))
+        XCTAssertFalse(restarted.pending(""))
+        XCTAssertFalse(restarted.pending("player-b"))
+        restarted.acknowledge("player-b")
+        XCTAssertTrue(restarted.pending("player-a"))
+        restarted.acknowledge("player-a")
+        XCTAssertFalse(first.pending("player-a"))
+        XCTAssertEqual(NPAdjustWithdrawals.retryDelay(attempt: 0), 2_000_000_000)
+        XCTAssertEqual(NPAdjustWithdrawals.retryDelay(attempt: 99), 300_000_000_000)
+    }
+
+    func testOnlyCurrentServerConfigCanEnableAdjust() throws {
+        XCTAssertNil(resolve(nil))
         let active = try XCTUnwrap(resolve(cloud))
         XCTAssertEqual(active.version, 13)
         XCTAssertTrue(active.reportToServer)
@@ -96,7 +104,6 @@ final class AdjustTests: XCTestCase {
 
     func testOnlyPaidOrdersMarkedWithCurrentManagedClientVersionCanGenerateRevenue() throws {
         let policy = try XCTUnwrap(resolve(cloud))
-        let local = try XCTUnwrap(resolve(nil))
         var values: [String: Any] = ["status": 2, "orderId": "42", "paidAmount": "5", "paidCurrency": "USD", "sandbox": false]
         XCTAssertNil(policy.purchaseEvent(NPOrder(json: values)))
         for version in [12, 14, NSNull(), "13", true, 13.5, 0, -1] as [Any] {
@@ -105,7 +112,6 @@ final class AdjustTests: XCTestCase {
         }
         values["adjustClientVersion"] = 13
         XCTAssertNotNil(policy.purchaseEvent(NPOrder(json: values)))
-        XCTAssertNil(local.purchaseEvent(NPOrder(json: values)))
     }
 
     func testServerRevenueNeverLeaksThroughOrdinaryOrPurchaseEvents() throws {

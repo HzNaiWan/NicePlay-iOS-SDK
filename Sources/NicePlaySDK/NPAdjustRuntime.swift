@@ -37,7 +37,10 @@ final class NPAdjustRuntime {
     private let orders: NPAdjustDedup
     private let delegate = NPAdjustDelegate()
     private var config: NPAdjustPolicy?
-    private var remoteVersion: Int?
+    private var remoteVersion = 0
+    private let withdrawals: NPAdjustWithdrawals
+    private var retry: Task<Void, Never>?
+    private var retryAttempt = 0
     private var allowDeferred = false
     private var startedToken: String?
     private var enabled = false
@@ -53,7 +56,7 @@ final class NPAdjustRuntime {
     private var pending: Task<Void, Never>?
     private var lastReport: Report?
     private var queuedReport: Report?
-    private var revoke = false
+    private var revoke = true
     var onAttribution: (([String: String]) -> Void)?
     var onDeepLink: ((String, Bool) -> Void)?
 
@@ -68,15 +71,14 @@ final class NPAdjustRuntime {
         self.options = options
         self.api = api
         self.orders = NPAdjustDedup(store: store)
+        self.withdrawals = NPAdjustWithdrawals(store: store)
         delegate.runtime = self
     }
 
     func configure(_ raw: [String: Any]) {
-        let next = NPAdjustPolicy.resolve(raw: raw, sandbox: options.adjustSandbox, appToken: options.adjustAppToken,
-                                          purchaseToken: options.adjustPurchaseEventToken, events: options.adjustEventTokens,
-                                          attribution: options.adjustAttributionEnabled, hosts: options.adjustDeepLinkHosts)
-        // 已关闭或配置异常也允许发送无 ADID 的撤回，旧版未托管则不请求此接口。
-        let version = raw["adjust"].map { NPAdjustPolicy.positiveVersion(($0 as? [String: Any])?["version"]) ?? 0 }
+        let next = NPAdjustPolicy.resolve(raw: raw, sandbox: options.adjustSandbox)
+        // 缺失、禁用或非法配置都不启动归因，撤回可用版本 0，且不包含任何设备标识。
+        let version = NPAdjustPolicy.positiveVersion((raw["adjust"] as? [String: Any])?["version"]) ?? 0
         guard next != config || version != remoteVersion else { return }
         stop()
         remoteVersion = version
@@ -90,10 +92,14 @@ final class NPAdjustRuntime {
         reset()
         player = user
         session = token
-        if revoke { report(consent: false) } else if token != nil { refresh() }
+        if let user, revoke || withdrawals.pending(user) { report(consent: false) }
+        if !revoke && token != nil { refresh() }
     }
 
     private func reset() {
+        retry?.cancel()
+        retry = nil
+        retryAttempt = 0
         delegate.advance()
         readGeneration += 1
         identifier = ""
@@ -118,21 +124,25 @@ final class NPAdjustRuntime {
             && (session == nil || api.client.token == session)
     }
 
-    func apply(_ policy: NPStartupPolicy, explicitlyDenied: Bool) {
+    func apply(_ policy: NPStartupPolicy) {
         if !policy.adjust || config == nil {
-            let withdrawn = enabled && NicePlay.privacy.started
             if enabled { stop() }
-            if NicePlay.privacy.started && (explicitlyDenied || withdrawn) {
+            if NicePlay.privacy.started {
                 revoke = true
                 report(consent: false)
             }
             return
         }
         guard let config else { return }
-        revoke = false
+        revoke = !config.reportToServer
+        if let player, revoke || withdrawals.pending(player) { report(consent: false) }
         if !enabled {
             // Adjust 进程内只有一个实例。切换应用令牌必须重启，禁止新配置发给旧应用。
-            if let startedToken, startedToken != config.appToken { return }
+            if let startedToken, startedToken != config.appToken {
+                revoke = true
+                report(consent: false)
+                return
+            }
             if startedToken == nil {
                 let environment = config.sandbox ? ADJEnvironmentSandbox : ADJEnvironmentProduction
                 guard let settings = ADJConfig(appToken: config.appToken, environment: environment, suppressLogLevel: true) else { return }
@@ -198,12 +208,17 @@ final class NPAdjustRuntime {
 
     /// 同一会话串行写，避免较慢的归因读数晚于撤回落库。每次发送再检查原会话。
     private func report(consent: Bool) {
-        guard let version = remoteVersion, !consent || config?.reportToServer == true,
+        guard !consent || (config?.reportToServer == true && !revoke),
               NicePlay.privacy.started, let token = session, !token.isEmpty,
               let player, !player.isEmpty, token == api.client.token else { return }
-        let item = Report(version: version, consent: consent, adid: consent ? identifier : "",
+        if consent && withdrawals.pending(player) { return }
+        let item = Report(version: remoteVersion, consent: consent, adid: consent ? identifier : "",
                           fields: consent && config?.attribution == true ? labels : [:])
         if queuedReport == item || (queuedReport == nil && lastReport == item) { return }
+        retry?.cancel()
+        retry = nil
+        if !consent { withdrawals.mark(player) }
+        lastReport = nil
         queuedReport = item
         reportGeneration += 1
         let generation = reportGeneration
@@ -222,9 +237,27 @@ final class NPAdjustRuntime {
             do {
                 try await self.api.reportAdjust(version: item.version, consent: item.consent, adid: item.adid,
                                                 labels: item.fields, expectedToken: token)
-                if self.reportGeneration == generation && self.session == token { self.lastReport = item }
+                guard self.reportGeneration == generation, self.session == token,
+                      self.api.client.token == token, self.player == player else { return }
+                self.lastReport = item
+                self.retryAttempt = 0
+                if !consent {
+                    self.withdrawals.acknowledge(player)
+                    if !self.revoke && self.allowed { self.refresh() }
+                }
             } catch {
-                // 不记录原始错误、归因载荷或玩家标识，前台恢复或重新登录时可重试。
+                guard !consent, self.reportGeneration == generation, self.session == token,
+                      self.api.client.token == token, self.player == player else { return }
+                // 离线时只重试无标识的撤回，切号或重新登录由 changeSession 按玩家恢复。
+                let delay = NPAdjustWithdrawals.retryDelay(attempt: self.retryAttempt)
+                self.retryAttempt += 1
+                self.retry = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                    guard let self, self.reportGeneration == generation, self.player == player,
+                          self.session == token, self.withdrawals.pending(player) else { return }
+                    self.retry = nil
+                    self.report(consent: false)
+                }
             }
         }
     }

@@ -8,24 +8,11 @@ public struct NicePlayOptions {
     /// NICEPLAY 服务地址，如 https://sdk.example.com
     public var baseURL: String
     public var appId: String
-    /// 仅在明确知道旧版游戏使用的地址时填写。只迁移同一游戏同一服务的旧游客号。
-    public var legacyStorageBaseUrl = ""
     /// 客户端密钥（appKey）。不要把服务端密钥 serverSecret 放进客户端。
     public var appKey: String
 
-    /// Adjust 本地应用令牌。仅在初始化响应没有 adjust 字段时使用。
-    public var adjustAppToken = ""
-    /// 测试包填 true，Adjust 走沙盒环境，数据不计入正式报表。
+    /// Adjust 只使用本次初始化返回的后台配置。测试包设为 true，必须与后台环境一致。
     public var adjustSandbox = false
-    /// 旧版购买令牌仅用于拦截普通事件误报。购买收入由云端配置。
-    public var adjustPurchaseEventToken = ""
-
-    /// SDK 内置事件要同时发给 Adjust 时，在这里填“事件名 → Adjust 事件令牌”。事件名见 `NPEvents`。
-    /// 没填的事件只交给事件监听和 Firebase。禁止将购买令牌用于普通事件。
-    public var adjustEventTokens: [String: String] = [:]
-    /// 仅在服务端没有下发 adjust 策略时生效。
-    public var adjustAttributionEnabled = false
-    public var adjustDeepLinkHosts: [String] = []
 
     /// 玩家所在地区（两位国家代码，如 "KR"），决定是否使用地区专用的条款页。不填时用设备的地区设置。
     public var region = ""

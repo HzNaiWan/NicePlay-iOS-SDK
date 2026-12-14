@@ -319,10 +319,74 @@ final class RulesAndReporterTests: XCTestCase {
         }
     }
 
-    func testOnlyInvalidPurchasesAreGivenUp() {
-        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2204, "")), .giveUp)
-        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2206, "")), .giveUp)
-        for code in [2205, 2207, 2210, 2101, NPErrorCode.network, NPErrorCode.badResponse, 1500] {
+    func testNewBuyerErrorsSeparateOfflineFromMissingSessionAndBinding() {
+        let bound: JSON = ["userId": "p", "token": "session", "binds": [["authType": "APPLE"]]]
+        func expect(_ user: NPUser?, _ code: Int) {
+            XCTAssertThrowsError(try NPPurchaseRules.validateBuyer(user)) {
+                XCTAssertEqual(($0 as? NPError)?.code, code)
+            }
+        }
+        expect(nil, NPErrorCode.notLoggedIn)
+        expect(NPUser(json: [:]), NPErrorCode.notLoggedIn)
+        expect(NPUser(json: [:], offline: true), NPErrorCode.network)
+        expect(NPUser(json: bound, offline: true), NPErrorCode.network)
+        expect(NPUser(json: ["userId": "p", "token": "session"]), NPErrorCode.serverGuestPayDisabled)
+        XCTAssertNoThrow(try NPPurchaseRules.validateBuyer(NPUser(json: bound)))
+    }
+
+    func testOnlyKnownThirdPartyBindingsAllowGuestToPurchase() {
+        func player(_ authType: String) -> NPUser {
+            NPUser(json: ["authType": "GUEST", "binds": [["authType": "GUEST"], ["authType": authType]]])
+        }
+        XCTAssertTrue(NPUser(json: [:]).isGuest)
+        for unlinked in ["", "GUEST", "UNKNOWN"] { XCTAssertTrue(player(unlinked).isGuest) }
+        for linked in ["GOOGLE", "APPLE", "FACEBOOK", "TIKTOK"] { XCTAssertFalse(player(linked).isGuest) }
+    }
+
+    func testFinishRequiresReliableDelivery() {
+        let base: JSON = ["status": 2, "payChannel": "APPLE", "orderId": "1001", "productCode": "coins"]
+        func canFinish(_ patch: JSON) -> Bool {
+            NPPurchaseRules.canFinish(NPOrder(json: base.merging(patch) { _, new in new }))
+        }
+        XCTAssertFalse(canFinish([:]))
+        for state in [1, 3] {
+            XCTAssertTrue(canFinish(["deliveryMode": 1, "deliveryStatus": state]))
+            XCTAssertFalse(canFinish(["deliveryMode": 2, "deliveryStatus": state]))
+            XCTAssertFalse(canFinish(["deliveryMode": true, "deliveryStatus": state]))
+            XCTAssertFalse(canFinish(["deliveryMode": 1, "deliveryStatus": state, "needClientDeliver": true]))
+        }
+        for mode in [1, 2] {
+            XCTAssertTrue(canFinish(["deliveryMode": mode, "deliveryStatus": 2]))
+            XCTAssertFalse(canFinish(["deliveryMode": mode, "deliveryStatus": 4]))
+            XCTAssertFalse(canFinish(["deliveryMode": mode, "deliveryStatus": 2, "status": 4]))
+            XCTAssertFalse(canFinish(["deliveryMode": mode, "deliveryStatus": 2, "payChannel": "GOOGLE"]))
+        }
+    }
+
+    func testAutomaticReviewIsBoundedAndScopedToPlayer() {
+        let store = NPMemoryStore()
+        let book = NPPurchaseRetryBook(store: store)
+        let error = NPError(2210, "Use the original account")
+        book.record(123456789, player: "player-a", error: error, now: 1)
+        let restarted = NPPurchaseRetryBook(store: store)
+        XCTAssertFalse(restarted.shouldAttempt(123456789, player: "player-a", manual: false, now: 60))
+        XCTAssertTrue(restarted.shouldAttempt(123456789, player: "player-b", manual: false, now: 2))
+        XCTAssertTrue(restarted.shouldAttempt(123456789, player: "player-a", manual: true, now: 2))
+        XCTAssertTrue(restarted.shouldAttempt(123456789, player: "player-a", manual: false, now: 61))
+        restarted.record(123456789, player: "player-a", error: NPError(2204, ""), now: 61)
+        XCTAssertFalse(restarted.shouldAttempt(123456789, player: "player-a", manual: false, now: 121))
+        XCTAssertFalse(store.string("np.pay.retry")!.contains("player-a"))
+        XCTAssertFalse(store.string("np.pay.retry")!.contains("123456789"))
+        restarted.record(123456789, player: "player-a", error: nil)
+        XCTAssertNil(store.string("np.pay.retry"))
+        XCTAssertTrue(restarted.shouldAttempt(123456789, player: "player-a", manual: false, now: 122))
+    }
+
+    func testInvalidPurchasesRemainReviewable() {
+        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2210, "")), .retryAfterReview)
+        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2204, "")), .retryAfterReview)
+        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2206, "")), .retryAfterReview)
+        for code in [2205, 2207, 2101, NPErrorCode.network, NPErrorCode.badResponse, 1500] {
             XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(code, "")), .retryLater, "code \(code)")
         }
     }

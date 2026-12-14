@@ -3,6 +3,73 @@ import XCTest
 @testable import NicePlayCore
 
 final class StartupPolicyTests: XCTestCase {
+    func testFirstLoginAndSamePlayerAutoLoginPreserveOnlyTheCurrentChoice() {
+        var choice = NPAnalyticsConsent(cachedPlayer: nil)
+        choice.set(firebase: false, adjust: true)
+        choice.configure(agreementVersion: 3)
+        XCTAssertFalse(choice.selectPlayer("a"))
+        XCTAssertFalse(choice.selectPlayer("a"))
+        choice.configure(agreementVersion: 3)
+        XCTAssertFalse(choice.firebase)
+        XCTAssertTrue(choice.adjust)
+        XCTAssertTrue(choice.matches("a"))
+        XCTAssertFalse(choice.matches("b"))
+        XCTAssertTrue(choice.selectPlayer("b"))
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+        choice.set(firebase: true, adjust: false)
+        XCTAssertTrue(choice.selectPlayer("a"))
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+    }
+
+    func testCachedIdentityPreventsCrossPlayerConsentWithoutRestoringAnyGrant() {
+        var choice = NPAnalyticsConsent(cachedPlayer: "a")
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+        choice.configure(agreementVersion: 1)
+        choice.set(firebase: true, adjust: true)
+        XCTAssertTrue(choice.selectPlayer("b"))
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+        choice.set(firebase: true, adjust: true)
+        XCTAssertFalse(choice.selectPlayer("b"))
+        XCTAssertTrue(choice.firebase)
+        XCTAssertTrue(choice.adjust)
+        choice.configure(agreementVersion: 2)
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+        choice.set(firebase: true, adjust: false)
+        XCTAssertTrue(choice.selectPlayer(nil))
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+        _ = choice.selectPlayer("b")
+        XCTAssertFalse(choice.firebase)
+    }
+
+    func testKnownPlayerCannotShareConsentWithAnAnonymousOfflineGuest() {
+        var choice = NPAnalyticsConsent(cachedPlayer: "a")
+        choice.set(firebase: true, adjust: true)
+        XCTAssertTrue(choice.selectPlayer(""))
+        XCTAssertFalse(choice.firebase)
+        XCTAssertFalse(choice.adjust)
+    }
+
+    @MainActor
+    func testConsentUpdateCanTimeOutAndRetryWithoutWaitingForLateCallback() async {
+        var blocked: CheckedContinuation<Void, Never>?
+        let expired = await NPConsentUpdate.run(timeout: 10_000_000) {
+            await withCheckedContinuation { blocked = $0 }
+        }
+        XCTAssertFalse(expired)
+        let next = await NPConsentUpdate.run { }
+        XCTAssertTrue(next)
+        blocked?.resume()
+        await Task.yield()
+        let failed = await NPConsentUpdate.run { throw NPError(NPErrorCode.network, "") }
+        XCTAssertFalse(failed)
+    }
+
     func testScopeMatchesAndroidAndDoesNotMixGamesOrEnvironments() throws {
         let prod = try XCTUnwrap(NPStorageScope(appId: "10001", baseURL: "https://api.example.com/game///"))
         XCTAssertEqual(prod.digest, "d0519b248de0e8223f90ba87dc88dae67380a6056cb115bd8e9b6e51bda48773")
@@ -32,14 +99,11 @@ final class StartupPolicyTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "niceplay.np.init"), "old")
     }
 
-    func testGuestImportRequiresKnownMatchingOriginAndGame() throws {
+    func testCachedConfigurationRequiresCurrentGame() throws {
         let scope = try XCTUnwrap(NPStorageScope(appId: "10001", baseURL: "https://api.example.com/"))
         let good = #"{"appId":"10001"}"#
-        XCTAssertTrue(scope.permitsGuestImport(from: scope.baseURL + "/", legacyConfig: good))
-        XCTAssertFalse(scope.permitsGuestImport(from: "", legacyConfig: good))
-        XCTAssertFalse(scope.permitsGuestImport(from: "https://test.example.com", legacyConfig: good))
+        XCTAssertNotNil(scope.cachedConfig(good))
         for json in [nil, "{}", "not JSON", #"{"appId":"10002"}"#] {
-            XCTAssertFalse(scope.permitsGuestImport(from: scope.baseURL, legacyConfig: json))
             XCTAssertNil(scope.cachedConfig(json))
         }
     }

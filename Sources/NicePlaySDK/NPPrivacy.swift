@@ -17,6 +17,7 @@ public final class NPPrivacy {
     var onConsentChanged: (() -> Void)?
     private var umpUpdated = false
     private var consentGeneration = 0
+    private var presentingConsent = false
     var started = false
 
     /// 协议同意状态变了。参数表示是不是玩家刚同意了协议（false 是只改了推送同意）。SDK 用它记事件、同步给服务器。
@@ -91,31 +92,18 @@ public final class NPPrivacy {
 
     /// 走 Google 的数据使用同意流程：需要时弹出同意表单，不需要时直接结束。任何失败都不阻塞游戏。
     public func requestConsent(from presenter: UIViewController? = nil) async {
-        guard NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        guard !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        presentingConsent = true
+        defer { presentingConsent = false }
         consentGeneration += 1
         let generation = consentGeneration
         umpUpdated = false
         onConsentChanged?()
         let parameters = RequestParameters()
         if debug { parameters.debugSettings = DebugSettings() }
-        // 网络很差时可能迟迟没有结果，最多等 8 秒就继续（表单已经显示出来时会一直等玩家操作），下次启动再试
-        let updated: Bool = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                do {
-                    try await ConsentInformation.shared.requestConsentInfoUpdate(with: parameters)
-                    return true
-                } catch {
-                    NPLog.d("Consent info: \(error.localizedDescription)")
-                    return false
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+        // 只限制网络更新，表单展示后等待玩家决定。超时后可在同一会话重试。
+        let updated = await NPConsentUpdate.run {
+            try await ConsentInformation.shared.requestConsentInfoUpdate(with: parameters)
         }
         guard generation == consentGeneration else { return }
         if updated {
@@ -133,7 +121,8 @@ public final class NPPrivacy {
     /// 系统的“允许跟踪”询问。只在后台开启、玩家还没回答过、并且游戏的 Info.plist 里写了用途说明时才弹。
     public func requestTracking() async {
         guard config.attEnabled, isAgreementAccepted, ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
-        guard Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") != nil else {
+        guard let usage = Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") as? String,
+              !usage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             NPLog.w("NSUserTrackingUsageDescription is missing in Info.plist, skipping the tracking prompt")
             return
         }
@@ -145,7 +134,9 @@ public final class NPPrivacy {
 
     /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
     public func showPrivacyOptions(from presenter: UIViewController? = nil) async {
-        guard NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        guard !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        presentingConsent = true
+        defer { presentingConsent = false }
         consentGeneration += 1
         let generation = consentGeneration
         // 重新打开表单不能代替本轮 UMP 更新。保留用户撤回入口，失败或尚未更新时仍禁止请求。

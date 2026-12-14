@@ -13,17 +13,15 @@ enum DemoConfig {
     static let appId = "10001"
     static let appKey = "replace-with-app-key"
     static let googleClientID = ""
-    static let adjustAppToken = ""
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         var options = NicePlayOptions(baseURL: DemoConfig.baseURL, appId: DemoConfig.appId, appKey: DemoConfig.appKey)
         options.googleClientID = DemoConfig.googleClientID
-        options.adjustAppToken = DemoConfig.adjustAppToken
         options.adjustSandbox = true
         options.debug = true
-        NicePlay.initialize(options, application: application, launchOptions: launchOptions)
+        guard NicePlay.initialize(options, application: application, launchOptions: launchOptions) else { return false }
         return true
     }
 }
@@ -46,14 +44,31 @@ final class DemoModel: ObservableObject {
     @Published var log = ""
     @Published var user: NPUser?
     @Published var products: [NPProduct] = []
+    @Published var allowFirebase = false { didSet { updateConsent() } }
+    @Published var allowAdjust = false { didSet { updateConsent() } }
+    private var resettingConsent = false
     private var level = 0
+
+    private func updateConsent() {
+        if !resettingConsent { NicePlay.analytics?.setConsent(firebase: allowFirebase, adjust: allowAdjust) }
+    }
+
+    // SDK 已在边界上清除选择，刷新开关时不能把上一位玩家的另一项授权重新传入。
+    private func clearConsentControls() {
+        resettingConsent = true
+        allowFirebase = false
+        allowAdjust = false
+        resettingConsent = false
+    }
 
     init() {
         NicePlay.onLogin = { [weak self] user in
+            if self?.user?.userId != user.userId { self?.clearConsentControls() }
             self?.user = user
             self?.add("onLogin: \(user.userId.isEmpty ? "(offline guest)" : user.userId) guest=\(user.isGuest) offline=\(user.offline) reason=\(user.loginReason)")
         }
         NicePlay.onLogout = { [weak self] in
+            self?.clearConsentControls()
             self?.user = nil
             self?.add("onLogout")
         }
@@ -85,7 +100,9 @@ final class DemoModel: ObservableObject {
 
     func startAndLogin() {
         run("start + login") {
+            let prior = NicePlay.initConfig.privacy.agreementVersion
             let config = try await NicePlay.start()
+            if prior != config.privacy.agreementVersion { self.clearConsentControls() }
             let user = try await NicePlay.login()
             return "game=\(config.gameName) user=\(user.userId) new=\(user.newUser)"
         }
@@ -132,6 +149,8 @@ struct ContentView: View {
                 VStack(spacing: 10) {
                     Text(model.user.map { "Player: \($0.userId.isEmpty ? "offline guest" : $0.userId)" } ?? "Not signed in").font(.headline)
                     Group {
+                        Toggle("Allow Firebase statistics", isOn: $model.allowFirebase).disabled(model.user?.offline != false)
+                        Toggle("Allow Adjust attribution", isOn: $model.allowAdjust).disabled(model.user?.offline != false)
                         Button("Start + Login") { model.startAndLogin() }
                         Button("Choose login method") { model.run("showLogin") { "user=\(try await NicePlay.showLogin().userId)" } }
                         Button("Account center") { NicePlay.showAccountCenter() }
@@ -144,6 +163,7 @@ struct ContentView: View {
                         ForEach(model.products, id: \.productCode) { product in
                             Button("Buy \(product.name) \(product.localizedPrice)") { model.buy(product) }.disabled(product.localizedPrice.isEmpty || product.owned)
                         }
+                        Button("Review unfinished purchases") { model.run("recover") { "reviewed \(try await NicePlay.pay.recoverPurchases().count) order(s)" } }
                         Button("Restore purchases") { model.run("restore") { "restored \(try await NicePlay.pay.restorePurchases().count) order(s)" } }
                     }
                     Divider()
@@ -156,6 +176,7 @@ struct ContentView: View {
                             }
                         }
                         Button("Interstitial ad") { model.run("interstitial") { "shown=\(await NicePlay.ads.showInterstitial(placement: "demo"))" } }
+                        Button("Retry UMP consent") { Task { await NicePlay.privacy.requestConsent() } }
                         Button("Privacy settings") { Task { await NicePlay.privacy.showPrivacyOptions() } }
                         Button("Rate this game") { model.add("requestReview: \(NicePlay.requestReview())") }
                         Button("Open app settings") { NicePlay.openAppSettings() }

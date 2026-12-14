@@ -1,7 +1,7 @@
 import Foundation
 import CoreFoundation
 
-/// 不依赖 Adjust 二进制的配置和事件校验。仅字段缺失允许使用本地配置。
+/// 不依赖 Adjust 二进制的配置和事件校验。只接受当前平台和环境的服务端策略。
 public struct NPAdjustPolicy: Equatable {
     public enum Purchase: String { case off = "OFF", client = "CLIENT", server = "S2S" }
     public static let firstPurchase = "np_first_purchase"
@@ -17,17 +17,8 @@ public struct NPAdjustPolicy: Equatable {
     public var needsID: Bool { attribution || purchase == .server }
     public var reportToServer: Bool { version > 0 && needsID }
 
-    public static func resolve(raw: [String: Any], sandbox: Bool, appToken: String, purchaseToken: String,
-                               events: [String: String], adRevenue: Bool = true, attribution: Bool, hosts: [String]) -> Self? {
-        guard let value = raw["adjust"] else {
-            guard isAppToken(appToken) else { return nil }
-            let tokens = events.filter { validToken($0.value) && $0.key != firstPurchase && $0.key != NPEvents.purchaseSuccess }
-            return Self(version: 0, appToken: appToken, sandbox: sandbox, purchase: .off,
-                        tokens: tokens, adRevenue: adRevenue, attribution: attribution,
-                        hosts: Set(hosts.map { $0.lowercased() }.filter(validHost)),
-                        reservedTokens: Set([purchaseToken, events[NPEvents.purchaseSuccess] ?? "", events[firstPurchase] ?? ""].map { $0.lowercased() }))
-        }
-        guard let j = value as? [String: Any], boolean(j["enabled"]) == true,
+    public static func resolve(raw: [String: Any], sandbox: Bool) -> Self? {
+        guard let j = raw["adjust"] as? [String: Any], boolean(j["enabled"]) == true,
               let number = positiveVersion(j["version"]),
               j["platform"] as? String == "ios", j["environment"] as? String == (sandbox ? "SANDBOX" : "PRODUCTION"),
               let token = j["appToken"] as? String, isAppToken(token),
@@ -71,7 +62,7 @@ public struct NPAdjustPolicy: Equatable {
     /// 购买事件专用令牌不可再当作普通内置事件或自定义事件发送。
     public func allowsEvent(_ token: String) -> Bool {
         Self.validToken(token) && !reservedTokens.contains(token.lowercased())
-            && (version == 0 || tokens.values.contains(token))
+            && tokens.values.contains(token)
     }
 
     public static func safeParameters(_ params: [String: String]) -> [String: String] {
@@ -134,6 +125,33 @@ public struct NPAdjustPolicy: Equatable {
               order.isExplicitSandbox == sandbox, !order.orderId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let amount = order.paidAmount,
               Self.matches(order.paidCurrency, "^[A-Z]{3}$") else { return nil }
         return (token, amount, order.paidCurrency)
+    }
+}
+
+/// 撤回意图先写入游戏和环境隔离的存储。只保存账号摘要对应的标记，绝不缓存 ADID、登录令牌和归因。
+public struct NPAdjustWithdrawals {
+    private let store: NPStore
+    public init(store: NPStore) { self.store = store }
+
+    private func key(_ player: String) -> String {
+        "np.adjust.withdraw." + NPSigner.sha256Hex(Data(player.utf8))
+    }
+
+    public func pending(_ player: String) -> Bool {
+        !player.isEmpty && store.string(key(player)) == "1"
+    }
+
+    public func mark(_ player: String) {
+        if !player.isEmpty { store.set(key(player), "1") }
+    }
+
+    public func acknowledge(_ player: String) {
+        if !player.isEmpty { store.set(key(player), nil) }
+    }
+
+    public static func retryDelay(attempt: Int) -> UInt64 {
+        let seconds: [UInt64] = [2, 10, 30, 120, 300]
+        return seconds[min(max(attempt, 0), seconds.count - 1)] * 1_000_000_000
     }
 }
 

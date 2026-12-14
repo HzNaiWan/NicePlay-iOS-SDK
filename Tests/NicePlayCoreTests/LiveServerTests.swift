@@ -5,7 +5,8 @@ import FoundationNetworking
 @testable import NicePlayCore
 
 /// 对着一个真正在运行的 NICEPLAY 服务跑一遍主要流程。需要环境变量 NP_BASE_URL、NP_APP_ID、NP_APP_KEY，没设置时跳过。
-/// 可选：NP_MOCK_STORE_CTL（本地模拟 App Store 的控制地址，用来登记一笔测试交易）、NP_PRODUCT_CODE、NP_GIFT_CODE。
+/// 模拟支付使用 NP_MOCK_STORE_CTL 和 NP_MOCK_BOUND_GUEST_ID（隔离测试库中已绑定第三方账号的合成玩家）。
+/// 另可传入 NP_PRODUCT_CODE、NP_GIFT_CODE。
 final class LiveServerTests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
 
@@ -138,10 +139,24 @@ final class LiveServerTests: XCTestCase {
         }
     }
 
-    func testApplePurchaseVerifyAndRecovery() async throws {
-        guard let ctl = env["NP_MOCK_STORE_CTL"], !ctl.isEmpty else { throw XCTSkip("NP_MOCK_STORE_CTL not set") }
+    func testGuestOrderRequiresAccountBinding() async throws {
+        guard env["NP_MOCK_STORE_CTL"]?.isEmpty == false else { throw XCTSkip("NP_MOCK_STORE_CTL not set") }
         let (api, session) = try make(NPMemoryStore())
         _ = try await session.loginGuest()
+        let error = await npError {
+            _ = try await api.createOrder(payChannel: NPPayChannel.apple,
+                NPPurchaseRequest(productCode: env["NP_PRODUCT_CODE"] ?? "coins_100", roleId: "r-1001"))
+        }
+        XCTAssertEqual(error?.code, NPErrorCode.serverGuestPayDisabled)
+    }
+
+    func testApplePurchaseVerifyAndRecovery() async throws {
+        guard let ctl = env["NP_MOCK_STORE_CTL"], !ctl.isEmpty else { throw XCTSkip("NP_MOCK_STORE_CTL not set") }
+        guard let fixture = env["NP_MOCK_BOUND_GUEST_ID"], !fixture.isEmpty else { throw XCTSkip("NP_MOCK_BOUND_GUEST_ID not set") }
+        let (api, _) = try make(NPMemoryStore())
+        let player = try await api.loginGuest(guestId: fixture)
+        guard !player.isGuest else { return XCTFail("The fixture must have a linked identity") }
+        api.client.token = player.token
         let ticket = try await api.createOrder(payChannel: NPPayChannel.apple,
                                                NPPurchaseRequest(productCode: env["NP_PRODUCT_CODE"] ?? "coins_100", roleId: "r-1001", cpOrderId: "swift-live", extra: "from=swift"))
         XCTAssertFalse(ticket.orderId.isEmpty)
@@ -150,9 +165,11 @@ final class LiveServerTests: XCTestCase {
         let created = try await api.orderStatus(orderId: ticket.orderId)
         XCTAssertEqual(created.status, 1)
 
-        // 无效交易：服务端明确拒绝，SDK 应结束这笔交易
+        // 无效交易和商店暂未能查到的交易都保留，前者自动退避，后者稍后重试。
         let invalid = await npError { _ = try await api.verifyApple(transactionId: "999", orderId: ticket.orderId) }
-        XCTAssertEqual(invalid.map { NPPurchaseRules.afterVerifyFailure($0) }, .giveUp)
+        let rejected = try XCTUnwrap(invalid)
+        XCTAssertTrue([NPErrorCode.serverPurchaseInvalid, NPErrorCode.serverStoreUnavailable].contains(rejected.code))
+        XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(rejected), rejected.code == NPErrorCode.serverPurchaseInvalid ? .retryAfterReview : .retryLater)
 
         // 模拟 App Store 里出现这笔交易（沙盒环境，带下单时的 appAccountToken）
         let txId = "2" + String(UInt64.random(in: 100_000_000...999_999_999))

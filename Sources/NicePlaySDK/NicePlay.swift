@@ -78,7 +78,7 @@ public enum NicePlay {
         storageScope = scope
         self.options = options
         NPLog.debug = options.debug
-        let store = NPDeviceStore(scope: scope, legacyStorageBaseUrl: options.legacyStorageBaseUrl)
+        let store = NPDeviceStore(scope: scope)
         self.store = store
         var config = NPConfig(baseURL: options.baseURL, appId: options.appId, appKey: options.appKey)
         config.country = NPDevice.country
@@ -98,7 +98,7 @@ public enum NicePlay {
         let agreement = NPAgreement(store: store)
         self.agreement = agreement
         roles = NPRoleTracker(api: api, store: store)
-        analytics = NPAnalytics(options: options, api: api, store: store)
+        analytics = NPAnalytics(options: options, api: api, store: store, cachedPlayer: session.cachedUser()?.userId)
         privacy = NPPrivacy(agreement: agreement, debug: options.debug) { options.region.isEmpty ? NPDevice.country : options.region }
         privacy.onConsentChanged = { applyPermissions(resetAds: true) }
         analytics.onConsentChanged = { applyPermissions() }
@@ -118,13 +118,13 @@ public enum NicePlay {
                     },
                     onEvent: { name, params in analytics.builtin(name, params) },
                     lastRole: { roles.lastRole },
-                    guestPayBlocked: { !initConfig.privacy.guestPayEnabled && session.currentUser?.isGuest == true },
+                    currentUser: { session.currentUser },
                     onGuestPayBlocked: { presenter in Task { await promptBindForPay(from: presenter) } })
         client.onSessionRejected = { error in
             Task { @MainActor in onSessionRejected(error) }
         }
         // 上次的配置先用着，联网拿到新的再替换
-        if let cached = scope.cachedConfig(store.string(keyInit)) { applyConfig(cached) }
+        if let cached = scope.cachedConfig(store.string(keyInit)) { applyConfig(cached, online: false) }
         initialized = true
         if Bundle.main.object(forInfoDictionaryKey: "FacebookAppID") != nil {
             initializeLoginProvider = { NPAuthProviders.didFinishLaunching(application ?? UIApplication.shared, launchOptions) }
@@ -191,6 +191,7 @@ public enum NicePlay {
                 throw error
             }
         }
+        if result == nil { analytics.runtime.configure([:]) }
         if let fresh = result {
             guard fresh.appId == options.appId else { throw NPError(NPErrorCode.badResponse, "Configuration appId mismatch") }
             if let data = try? JSONSerialization.data(withJSONObject: fresh.raw) { store.set(keyInit, String(decoding: data, as: UTF8.self)) }
@@ -224,8 +225,9 @@ public enum NicePlay {
         if policy.canRequestAds { ads.start() }
     }
 
-    private static func applyConfig(_ fresh: NPInitConfig) {
-        analytics.runtime.configure(fresh.raw)
+    private static func applyConfig(_ fresh: NPInitConfig, online: Bool = true) {
+        analytics.configure(agreementVersion: fresh.privacy.agreementVersion)
+        analytics.runtime.configure(online ? fresh.raw : [:])
         initConfig = fresh
         adPolicy.config = fresh.ads
         privacy.config = fresh.privacy
@@ -496,6 +498,8 @@ public enum NicePlay {
     /// 登录到的账号还在注销冷静期内、并且这次登录是玩家看着屏幕发起的（`interactive`）时，先问玩家要不要撤销，再把结果交给游戏。
     @discardableResult
     private static func finishLogin(_ user: NPUser, from presenter: UIViewController?, interactive: Bool) async -> NPUser {
+        guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return user }
+        analytics.selectPlayer(user.userId)
         var result = user
         if user.isDeletionPending && !user.offline && interactive && (presenter ?? NPDialogs.topViewController()) != nil {
             let keep = await NPDialogs.choice(from: presenter, title: NPStrings.get("account_delete"), message: NPStrings.get("deletion_pending_message", NPDevice.formatDate(user.deleteAt)),
@@ -519,6 +523,7 @@ public enum NicePlay {
             await roles.clear()
         }
         if !user.userId.isEmpty { lastUserId = user.userId }
+        guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return }
         analytics.runtime.changeSession(user: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
         analytics.setUserId(user.userId.isEmpty ? nil : user.userId)
         if !user.offline {
@@ -545,7 +550,7 @@ public enum NicePlay {
         Task { await agreement.sync(api: api, userId: user.userId) }
     }
 
-    /// 游客付款被后台关掉时，提示玩家先绑定账号，确认后打开账号中心。
+    /// 游客付款前提示玩家先绑定账号，确认后打开账号中心。
     private static func promptBindForPay(from presenter: UIViewController?) async {
         guard await NPDialogs.confirm(from: presenter, title: NPStrings.get("account_title"), message: NPStrings.get("guest_pay_message"), confirmTitle: NPStrings.get("guest_pay_link")) else { return }
         showAccountCenter(from: presenter)
@@ -555,7 +560,7 @@ public enum NicePlay {
         lastUserId = ""
         resumeAutomaticLogin = false
         Task { await roles.clear() }
-        analytics.runtime.changeSession(user: nil, token: nil)
+        analytics.selectPlayer(nil)
         analytics.setUserId(nil)
         pay.onLogout()
         if privacy.started { NPAuthProviders.signOutProviders() }
@@ -586,7 +591,7 @@ public enum NicePlay {
             } else if let synced = await session.syncOffline() {
                 await finishLogin(synced, from: nil, interactive: false)
             } else if session.currentUser?.offline == false {
-                _ = try? await pay.recoverPurchases()
+                await pay.recoverAutomatically()
                 await roles.flush()
             }
             await errors.flush()

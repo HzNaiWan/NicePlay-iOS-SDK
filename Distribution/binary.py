@@ -63,7 +63,7 @@ def verify_demo(demo: Path):
     # those values to another CP or print them to a build log.
     config = text(demo / "Sources/DemoApp.swift")
     for name, value in {"baseURL": "http://127.0.0.1:8081", "appId": "10001",
-                        "appKey": "replace-with-app-key", "googleClientID": "", "adjustAppToken": ""}.items():
+                        "appKey": "replace-with-app-key", "googleClientID": ""}.items():
         expected = f'static let {name} = "{value}"'
         require(expected in map(str.strip, config.splitlines()), f"Reset DemoConfig.{name} before packaging")
     project = text(demo / "project.yml")
@@ -233,7 +233,9 @@ def slices(xcframework: Path):
 
 def check_contents(out: Path) -> dict:
     files = {}
-    for file in sorted(out.rglob("*")):
+    # WindowsPath compares case-insensitively. The manifest must be identical
+    # when a macOS archive is verified by the Unity packager on Windows.
+    for file in sorted(out.rglob("*"), key=lambda p: p.relative_to(out).parts):
         require(not file.is_symlink(), f"Unexpected symlink: {file}")
         if not file.is_file():
             continue

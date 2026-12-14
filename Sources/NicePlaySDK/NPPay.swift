@@ -4,22 +4,20 @@ import UIKit
 
 /// 支付（App Store 内购，StoreKit 2）。通过 `NicePlay.pay` 使用。
 ///
-/// 流程：服务器下单 → 调起 App Store 购买（带上订单的 appAccountToken）→ 把交易 ID 交给服务器校验入账 → 结束交易。
-/// 只有服务器确认入账后才结束交易；中途断网、被杀进程都没关系，下次启动、登录或回到前台时会自动补单。
+/// 流程：服务器下单 → 调起 App Store 购买（带上订单的 appAccountToken）→ 把交易 ID 交给服务器校验入账 → 确认已发货或由服务器负责可靠补发 → 结束交易。
+/// 客户端发货须先确认已交付。中途断网、被杀进程都没关系，下次启动、登录或回到前台时会自动补单。
 ///
 /// iOS 上没有 MyCard：App Store 的包只能用内购。
 @MainActor
 public final class NPPay {
-    private static let keyRejected = "np.pay.rejected"
-
     private let api: NPAPI
-    private let store: NPStore
+    private let retryBook: NPPurchaseRetryBook
+    private let currentUser: () -> NPUser?
     private let errors: NPErrorReporter
     private let onEntitlements: (Set<String>) -> Void
     private let onPaid: (NPOrder, NPProduct?) -> Void
     private let onEvent: (String, [String: String]) -> Void
     private let lastRole: () -> NPRole?
-    private let guestPayBlocked: () -> Bool
     private let onGuestPayBlocked: (UIViewController?) -> Void
     private var products: [NPProduct] = []
     private var entitlements: Set<String> = []
@@ -28,19 +26,21 @@ public final class NPPay {
     private var updatesTask: Task<Void, Never>?
     /// 正在走购买流程的交易由购买流程自己提交，后台监听不重复提交
     private var inFlight: Set<UInt64> = []
+    private var waitingForDelivery = [String: (player: String, transaction: Transaction)]()
+    private var reportedOrders = Set<String>()
     private var reportedMissing = ""
 
     init(api: NPAPI, store: NPStore, errors: NPErrorReporter, onEntitlements: @escaping (Set<String>) -> Void, onPaid: @escaping (NPOrder, NPProduct?) -> Void,
          onEvent: @escaping (String, [String: String]) -> Void, lastRole: @escaping () -> NPRole?,
-         guestPayBlocked: @escaping () -> Bool, onGuestPayBlocked: @escaping (UIViewController?) -> Void) {
+         currentUser: @escaping () -> NPUser?, onGuestPayBlocked: @escaping (UIViewController?) -> Void) {
         self.api = api
-        self.store = store
+        self.retryBook = NPPurchaseRetryBook(store: store)
+        self.currentUser = currentUser
         self.errors = errors
         self.onEntitlements = onEntitlements
         self.onPaid = onPaid
         self.onEvent = onEvent
         self.lastRole = lastRole
-        self.guestPayBlocked = guestPayBlocked
         self.onGuestPayBlocked = onGuestPayBlocked
     }
 
@@ -50,8 +50,8 @@ public final class NPPay {
         updatesTask = Task { [weak self] in
             for await update in Transaction.updates {
                 guard let self = self, case .verified(let transaction) = update else { continue }
-                if self.inFlight.contains(transaction.id) || !self.loggedIn { continue }
-                if transaction.revocationDate == nil && !self.rejectedIds().contains(String(transaction.id)) {
+                guard self.loggedIn, let player = self.playerId(), !self.inFlight.contains(transaction.id) else { continue }
+                if transaction.revocationDate == nil && !self.purchasing && self.retryBook.shouldAttempt(transaction.id, player: player, manual: false) {
                     _ = try? await self.submit(transaction, orderId: nil)
                 }
                 try? await self.refreshEntitlements()
@@ -89,16 +89,20 @@ public final class NPPay {
     /// 购买。返回的订单已经入账（`isPaid`）。
     ///
     /// 没填 `roleId` 时用最近一次 `NicePlay.reportRole` 上报的角色。
-    /// 后台关了游客付款、当前玩家又只有游客身份时，SDK 提示玩家先绑定账号，并抛 `NPErrorCode.serverGuestPayDisabled`。
+    /// 当前玩家只有游客身份时，SDK 提示玩家先绑定账号，并抛 `NPErrorCode.serverGuestPayDisabled`。
     /// - Throws: 玩家取消时 `NPError.isCancelled` 为 true；付款待确认（如“请求购买”等家长批准）时错误码为 2205，批准后 SDK 会自动入账并刷新权益。
     public func purchase(_ request: NPPurchaseRequest, from presenter: UIViewController? = nil) async throws -> NPOrder {
         guard !purchasing else { throw NPError(NPErrorCode.busy, "Purchase already in progress") }
+        let user = currentUser()
+        do {
+            try NPPurchaseRules.validateBuyer(user)
+        } catch let error as NPError {
+            if error.code == NPErrorCode.serverGuestPayDisabled { onGuestPayBlocked(presenter) }
+            throw error
+        }
+        try checkSession(user?.token)
         purchasing = true
         defer { purchasing = false }
-        if guestPayBlocked() {
-            onGuestPayBlocked(presenter)
-            throw NPError(NPErrorCode.serverGuestPayDisabled, "Guest purchases are disabled. Link an account first")
-        }
         let channel = NPPayChannel.apple
         onEvent(NPEvents.purchaseStart, ["product": request.productCode, "channel": channel])
         do {
@@ -109,7 +113,7 @@ public final class NPPay {
                 onEvent(error.isCancelled ? NPEvents.purchaseCancelled : NPEvents.purchaseFailed,
                         ["product": request.productCode, "channel": channel, "code": String(error.code)])
             }
-            // 本地配置还是旧的、服务器说游客不能付款时，同样提示绑定
+            // 下单时服务端复核绑定状态
             if error.code == NPErrorCode.serverGuestPayDisabled { onGuestPayBlocked(presenter) }
             throw error
         }
@@ -164,25 +168,34 @@ public final class NPPay {
         }
     }
 
-    /// 把一笔交易交给服务器。入账成功才结束交易；服务器明确拒绝的记下来不再提交；其余情况保留，之后再试。
+    /// 把一笔交易交给服务器。恢复时由服务端根据 appAccountToken 校验原账号，不允许改绑。
     private func submit(_ transaction: Transaction, orderId: String?, reportPurchase: Bool = true) async throws -> NPOrder {
         guard transaction.revocationDate == nil else { throw NPError(NPErrorCode.store, "Purchase revoked") }
         guard inFlight.insert(transaction.id).inserted else { throw NPError(NPErrorCode.busy, "Verification in progress") }
         defer { inFlight.remove(transaction.id) }
         let session = api.client.token
+        guard loggedIn, let player = playerId() else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
         let id = String(transaction.id)
         do {
             let order = try await api.verifyApple(transactionId: id, orderId: orderId)
             try checkSession(session)
             try NPPurchaseRules.validateSettlement(order, expectedOrderId: orderId)
+            retryBook.record(transaction.id, player: player, error: nil)
             if reportPurchase {
-                await transaction.finish()
-                try checkSession(session)
-                onPaid(order, products.first { $0.productCode == order.productCode })
+                if NPPurchaseRules.canFinish(order) {
+                    waitingForDelivery.removeValue(forKey: order.orderId)
+                    await transaction.finish()
+                    try checkSession(session)
+                } else {
+                    waitingForDelivery[order.orderId] = (player, transaction)
+                }
+                if reportedOrders.insert(order.orderId).inserted {
+                    onPaid(order, products.first { $0.productCode == order.productCode })
+                }
             }
             return order
         } catch let error as NPError {
-            if NPPurchaseRules.afterVerifyFailure(error) == .giveUp { addRejected(id) }
+            retryBook.record(transaction.id, player: player, error: error)
             if !error.isNetwork { report("VERIFY_\(error.code)", error, transaction.productID) }
             throw error
         }
@@ -191,16 +204,20 @@ public final class NPPay {
     /// 补单：把已付款但还没处理完的交易重新提交给服务器。SDK 在登录后和回到前台时会自动调用，游戏一般不用自己调。
     /// - Returns: 这次补上的订单（可能为空）
     @discardableResult
-    public func recoverPurchases() async throws -> [NPOrder] { try await submitStoreTransactions(restore: false) }
+    public func recoverPurchases() async throws -> [NPOrder] { try await submitStoreTransactions(restore: false, manual: true) }
+
+    func recoverAutomatically() async {
+        _ = try? await submitStoreTransactions(restore: false, manual: false)
+    }
 
     /// 恢复购买：仅恢复当前玩家已绑定的非消耗型商品（如去广告），不会将其他玩家的权益转入当前账号。
     /// 给“恢复购买”按钮用（App Store 审核要求有非消耗型商品的应用提供这个按钮）。可能会要求玩家输入 Apple 账号密码。
     @discardableResult
-    public func restorePurchases() async throws -> [NPOrder] { try await submitStoreTransactions(restore: true) }
+    public func restorePurchases() async throws -> [NPOrder] { try await submitStoreTransactions(restore: true, manual: true) }
 
-    private func submitStoreTransactions(restore: Bool) async throws -> [NPOrder] {
-        guard loggedIn else { throw NPError(NPErrorCode.notLoggedIn, "Not logged in") }
-        guard !recovering else { throw NPError(NPErrorCode.busy, "Recovery is in progress") }
+    private func submitStoreTransactions(restore: Bool, manual: Bool) async throws -> [NPOrder] {
+        guard loggedIn, let player = playerId() else { throw NPError(NPErrorCode.notLoggedIn, "Not logged in") }
+        guard !recovering, !purchasing else { throw NPError(NPErrorCode.busy, "Recovery is in progress") }
         let session = api.client.token
         recovering = true
         defer { recovering = false }
@@ -219,15 +236,15 @@ public final class NPPay {
                 unsettled.insert(transaction.id)
             }
         }
-        let rejected = rejectedIds()
         var recovered: [NPOrder] = []
         var lastError: NPError?
-        for transaction in todo.values.sorted(by: { $0.purchaseDate < $1.purchaseDate }) where !rejected.contains(String(transaction.id)) && !inFlight.contains(transaction.id) {
+        for transaction in todo.values.sorted(by: { $0.purchaseDate < $1.purchaseDate }) where !inFlight.contains(transaction.id) {
+            guard retryBook.shouldAttempt(transaction.id, player: player, manual: manual) else { continue }
             try checkSession(session)
             do {
                 recovered.append(try await submit(transaction, orderId: nil, reportPurchase: unsettled.contains(transaction.id)))
             } catch let error as NPError {
-                lastError = error
+                if lastError?.code != NPErrorCode.serverOrderStateInvalid { lastError = error }
                 if error.isNetwork || error.code == NPErrorCode.serverTokenInvalid { break }
             }
         }
@@ -241,8 +258,22 @@ public final class NPPay {
     @discardableResult
     public func confirmDelivered(orderId: String) async throws -> NPOrder {
         let session = api.client.token
+        guard loggedIn, let player = playerId() else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
         let order = try await api.confirmOrder(orderId: orderId)
         try checkSession(session)
+        guard order.orderId == orderId, order.isPaid, order.deliveryStatus == 2 else {
+            throw NPError(NPErrorCode.badResponse, "Missing delivery acknowledgement")
+        }
+        if let pending = waitingForDelivery[orderId], pending.player == player {
+            guard NPPurchaseRules.canFinish(order) else { throw NPError(NPErrorCode.badResponse, "Invalid App Store delivery") }
+            waitingForDelivery.removeValue(forKey: orderId)
+            await pending.transaction.finish()
+            try checkSession(session)
+        } else if order.payChannel == NPPayChannel.apple {
+            // 重启后游戏可能先于自动补单完成发货。重新枚举未结束交易，按服务端最新状态复核。
+            await recoverAutomatically()
+            try checkSession(session)
+        }
         return order
     }
 
@@ -258,20 +289,23 @@ public final class NPPay {
     func onSessionReady() {
         Task {
             try? await refreshEntitlements()
-            _ = try? await recoverPurchases()
+            await recoverAutomatically()
         }
     }
 
     func onLogout() {
+        waitingForDelivery.removeAll()
+        reportedOrders.removeAll()
         products = []
         entitlements = []
         onEntitlements([])
     }
 
-    private var loggedIn: Bool { !(api.client.token ?? "").isEmpty }
+    private func playerId() -> String? { currentUser().flatMap { $0.offline ? nil : $0.userId } }
+    private var loggedIn: Bool { !(api.client.token ?? "").isEmpty && !(playerId() ?? "").isEmpty }
 
     private func checkSession(_ session: String?) throws {
-        guard let session, !session.isEmpty, session == api.client.token else {
+        guard loggedIn, let session, !session.isEmpty, session == api.client.token else {
             throw NPError(NPErrorCode.notLoggedIn, "Payment session changed")
         }
     }
@@ -282,14 +316,6 @@ public final class NPPay {
         try checkSession(session)
         entitlements = owned
         onEntitlements(owned)
-    }
-
-    private func rejectedIds() -> [String] { (store.string(NPPay.keyRejected) ?? "").split(separator: ",").map(String.init) }
-
-    private func addRejected(_ id: String) {
-        var ids = rejectedIds().filter { $0 != id }
-        ids.append(id)
-        store.set(NPPay.keyRejected, ids.suffix(50).joined(separator: ","))
     }
 
     /// 商店里查不到的商品报到后台（同一批只报一次），不用等研发来问才知道商品没配好。

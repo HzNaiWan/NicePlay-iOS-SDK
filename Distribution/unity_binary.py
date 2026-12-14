@@ -25,7 +25,7 @@ GLUE = ("Runtime/Internal/NativeAdapters.cs", "Runtime/NicePlaySettings.cs",
         "Editor/NicePlaySettingsEditor.cs", "Editor/NicePlayAndroidPostProcess.cs",
         "Editor/NicePlayIOSPostProcess.cs", "Editor/NicePlayDependencies.xml")
 DLL = "NicePlay.Core.dll"
-ADJUST_BRIDGE = (b"analytics.handleDeepLink", b"analytics.attributionChanged", b"analytics.lastDeepLink",
+ADJUST_BRIDGE = (b"privacy.requestConsent", b"analytics.handleDeepLink", b"analytics.attributionChanged", b"analytics.lastDeepLink",
                  b"analytics.attribution", b"analytics.deepLink")
 
 
@@ -104,8 +104,8 @@ def check_android(aar: Path, jar: Path):
             bridge = "com/niceplay/sdk/bridge/NicePlayBridge.class"
             require(bridge in compiled.namelist(), "Android bridge missing from AAR")
             code = compiled.read(bridge)
-            require(all(key in code for key in (b"analytics.setConsent", b"legacyStorageBaseUrl")),
-                    "Android bridge lacks the 4.0 consent or migration contract")
+            require(b"analytics.setConsent" in code and b"legacyStorageBaseUrl" not in code,
+                    "Android bridge does not implement the first release contract")
             code += b"".join(compiled.read(n) for n in compiled.namelist()
                              if n.startswith(bridge[:-6] + "$") and n.endswith(".class"))
             require(all(key in code for key in ADJUST_BRIDGE + (b"analytics.adid",)),

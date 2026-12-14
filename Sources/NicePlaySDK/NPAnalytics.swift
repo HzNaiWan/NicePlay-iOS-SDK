@@ -6,18 +6,28 @@ import Foundation
 @MainActor
 public final class NPAnalytics {
     let runtime: NPAdjustRuntime
-    private var hasConsentChoice = false
     private var firebaseEnabled = false
-    private(set) var firebaseConsent = false
-    private(set) var adjustConsent = false
+    private var choice: NPAnalyticsConsent
+    var firebaseConsent: Bool { choice.firebase && choice.matches(NicePlay.currentUser?.userId) }
+    var adjustConsent: Bool { choice.adjust && choice.matches(NicePlay.currentUser?.userId) }
     var onConsentChanged: (() -> Void)?
 
-    /// 游戏获得对应的明确授权后调用。只在本次进程有效，可随时撤回，未授权期间的事件不会补发。
+    /// 游戏获得对应的明确授权后调用。只在本次进程有效，退出、换玩家或协议升级后须重新传入。
     public func setConsent(firebase: Bool, adjust: Bool) {
-        hasConsentChoice = true
-        firebaseConsent = firebase
-        adjustConsent = adjust
+        choice.set(firebase: firebase, adjust: adjust)
         onConsentChanged?()
+    }
+
+    func configure(agreementVersion: Int) {
+        choice.configure(agreementVersion: agreementVersion)
+    }
+
+    func selectPlayer(_ player: String?) {
+        if choice.selectPlayer(player) {
+            // 先断开旧会话，再关闭转发。不能把切号当成旧账号的显式撤回。
+            runtime.changeSession(user: nil, token: nil)
+            onConsentChanged?()
+        }
     }
 
     func apply(_ policy: NPStartupPolicy, userId: String?) {
@@ -26,13 +36,14 @@ public final class NPAnalytics {
             firebaseEnabled = policy.firebase
             if firebaseEnabled, let id = userId { setUserId(id) }
         }
-        runtime.apply(policy, explicitlyDenied: hasConsentChoice && !policy.adjust)
+        runtime.apply(policy)
     }
 
     /// SDK 内置事件（登录、角色、支付、广告等，事件名见 `NPEvents`）的通知。游戏可以转发给自己的数据平台。在主线程回调。
     public var onEvent: ((_ name: String, _ params: [String: String]) -> Void)?
 
-    init(options: NicePlayOptions, api: NPAPI, store: NPStore) {
+    init(options: NicePlayOptions, api: NPAPI, store: NPStore, cachedPlayer: String?) {
+        choice = NPAnalyticsConsent(cachedPlayer: cachedPlayer)
         runtime = NPAdjustRuntime(options: options, api: api, store: store)
     }
 
@@ -52,18 +63,18 @@ public final class NPAnalytics {
     public func handleDeepLink(_ url: String) -> Bool { runtime.handle(url) }
 
     /// 记录一个内置事件：交给事件监听和 Firebase（游戏工程接了 Firebase Analytics 才有）；
-    /// `NicePlayOptions.adjustEventTokens` 里配了令牌的再发给 Adjust。任何一路都不影响其他路，也不影响游戏。
+    /// 仅将后台映射表中的非购买事件转发给 Adjust，各路共用参数白名单。
     func builtin(_ name: String, _ params: [String: String] = [:]) {
         NPLog.i("Event \(name)")
-        onEvent?(name, params)
-        if firebaseEnabled, let type = NSClassFromString("FIRAnalytics") as? NSObject.Type {
+        let safe = NPAdjustPolicy.safeParameters(params)
+        onEvent?(name, safe)
+        if firebaseEnabled, NicePlay.privacy.policy(firebase: firebaseConsent, adjust: false).firebase, let type = NSClassFromString("FIRAnalytics") as? NSObject.Type {
             let selector = NSSelectorFromString("logEventWithName:parameters:")
             if type.responds(to: selector) {
-                let trimmed = params.mapValues { String($0.prefix(100)) }
-                _ = (type as AnyObject).perform(selector, with: name, with: trimmed)
+                _ = (type as AnyObject).perform(selector, with: name, with: safe)
             }
         }
-        runtime.builtin(name, params: params)
+        runtime.builtin(name, params: safe)
     }
 
     public func trackEvent(_ eventToken: String, params: [String: String]? = nil) {
@@ -79,14 +90,14 @@ public final class NPAnalytics {
     /// 把玩家 ID 带到崩溃报告里，方便按玩家排查。游戏工程里没有接 Firebase Crashlytics 时什么都不做。
     /// 通过运行时查找调用，SDK 本身不依赖 Firebase。
     func setUserId(_ userId: String?) {
-        guard firebaseEnabled, let crashlytics = NPAnalytics.crashlytics() else { return }
+        guard firebaseEnabled, userId == nil || firebaseConsent, let crashlytics = NPAnalytics.crashlytics() else { return }
         let selector = NSSelectorFromString("setUserID:")
         if crashlytics.responds(to: selector) { _ = crashlytics.perform(selector, with: userId ?? "") }
     }
 
     /// 记一条非致命错误到 Crashlytics。
     func recordNonFatal(code: String, message: String) {
-        guard firebaseEnabled, let crashlytics = NPAnalytics.crashlytics() else { return }
+        guard firebaseEnabled, firebaseConsent, let crashlytics = NPAnalytics.crashlytics() else { return }
         let selector = NSSelectorFromString("recordError:")
         let error = NSError(domain: "NicePlay." + code, code: 0, userInfo: [NSLocalizedDescriptionKey: message])
         if crashlytics.responds(to: selector) { _ = crashlytics.perform(selector, with: error) }

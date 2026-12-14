@@ -24,24 +24,15 @@ public enum NicePlayBridge {
     }
 
     /// 初始化，对应 `NicePlay.initialize`。`optionsJson` 的字段：baseUrl、appId、appKey（必填），
-    /// adjustAppToken、adjustSandbox、adjustPurchaseEventToken、googleClientId、autoGuestLogin、debug、region、legacyStorageBaseUrl、
-    /// adjustEventTokens（事件名到令牌的对象）（可选）。
+    /// adjustSandbox、googleClientId、autoGuestLogin、debug、region（可选）。
     public static func initialize(optionsJson: String) {
         let json = parse(optionsJson)
         var options = NicePlayOptions(baseURL: json["baseUrl"] as? String ?? "", appId: text(json["appId"]), appKey: json["appKey"] as? String ?? "")
-        options.adjustAppToken = json["adjustAppToken"] as? String ?? ""
         options.adjustSandbox = NPAdjustPolicy.boolean(json["adjustSandbox"]) ?? false
-        options.adjustAttributionEnabled = NPAdjustPolicy.boolean(json["adjustAttributionEnabled"]) ?? false
-        options.adjustDeepLinkHosts = json["adjustDeepLinkHosts"] as? [String] ?? []
-        options.adjustPurchaseEventToken = json["adjustPurchaseEventToken"] as? String ?? ""
         options.googleClientID = json["googleClientId"] as? String ?? ""
         options.autoGuestLogin = json["autoGuestLogin"] as? Bool ?? true
-        options.legacyStorageBaseUrl = json["legacyStorageBaseUrl"] as? String ?? ""
         options.debug = json["debug"] as? Bool ?? false
         options.region = json["region"] as? String ?? ""
-        if let tokens = json["adjustEventTokens"] as? [String: Any] {
-            for (name, token) in tokens { if let token = token as? String, !token.isEmpty { options.adjustEventTokens[name] = token } }
-        }
         active = NicePlay.initialize(options)
         guard active else { return }
         NicePlay.onLogin = { user in onEvent?("login", string(userJSON(user))) }
@@ -177,6 +168,9 @@ public enum NicePlayBridge {
             return ["verified": status.verified, "rewardItem": status.rewardItem, "rewardAmount": status.rewardAmount, "transactionId": status.transactionId]
         case "ads.showInterstitial": return ["value": await NicePlay.ads.showInterstitial(placement: args["placement"] as? String ?? "")]
 
+        case "privacy.requestConsent":
+            await NicePlay.privacy.requestConsent()
+            return ["value": NicePlay.privacy.canRequestAds]
         case "privacy.showPrivacyOptions":
             await NicePlay.privacy.showPrivacyOptions()
             return [:]

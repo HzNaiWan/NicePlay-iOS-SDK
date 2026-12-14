@@ -26,12 +26,6 @@ public struct NPStorageScope: Equatable {
         return config.appId == appId ? config : nil
     }
 
-    /// 旧缓存没有服务域名。升级时必须由接入方明确指定来源，不能只靠同名游戏推断。
-    public func permitsGuestImport(from address: String, legacyConfig: String?) -> Bool {
-        guard let source = NPStorageScope(appId: appId, baseURL: address), source == self else { return false }
-        return cachedConfig(legacyConfig) != nil
-    }
-
     /// 调用方仅在协议生效后获取。随机值只供自有服务排查问题，不取系统设备号。
     public func installationId(in store: NPStore) -> String {
         let key = "np.installation"
@@ -39,6 +33,80 @@ public struct NPStorageScope: Equatable {
         let value = UUID().uuidString.lowercased()
         store.set(key, value)
         return value
+    }
+}
+
+/// 第三方更新可能不响应取消。每次请求独立地只接受第一个结果，超时后忽略迟到的回调。
+@MainActor
+public final class NPConsentUpdate {
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var timer: Task<Void, Never>?
+    private var update: Task<Void, Never>?
+
+    public static func run(timeout: UInt64 = 8_000_000_000, operation: @escaping @MainActor () async throws -> Void) async -> Bool {
+        let request = NPConsentUpdate()
+        return await withCheckedContinuation { continuation in
+            request.continuation = continuation
+            request.timer = Task {
+                do { try await Task.sleep(nanoseconds: timeout) } catch { return }
+                request.finish(false)
+            }
+            request.update = Task {
+                do {
+                    try await operation()
+                    request.finish(!Task.isCancelled)
+                } catch {
+                    request.finish(false)
+                }
+            }
+        }
+    }
+
+    private func finish(_ success: Bool) {
+        guard let continuation else { return }
+        self.continuation = nil
+        timer?.cancel()
+        update?.cancel()
+        timer = nil
+        update = nil
+        continuation.resume(returning: success)
+    }
+}
+
+/// 仅在当前进程持有宿主传入的选择。已知缓存玩家只用来校验身份，不从缓存恢复授权。
+public struct NPAnalyticsConsent {
+    private var owner: String?
+    private var version: Int?
+    public private(set) var firebase = false
+    public private(set) var adjust = false
+
+    public init(cachedPlayer: String?) {
+        owner = cachedPlayer.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    public mutating func set(firebase: Bool, adjust: Bool) {
+        self.firebase = firebase
+        self.adjust = adjust
+    }
+
+    public mutating func configure(agreementVersion: Int) {
+        if let version, version != agreementVersion { set(firebase: false, adjust: false) }
+        version = agreementVersion
+    }
+
+    /// 首次登录将本次选择关联到玩家。同账号自动登录、令牌刷新和离线补登录保留选择。
+    /// 退出、切号或从已知玩家变为匿名游客时先失效，避免新账号首次登录事件继承旧选择。
+    @discardableResult
+    public mutating func selectPlayer(_ player: String?) -> Bool {
+        let changed = player == nil || (owner != nil && owner != player)
+        if changed { set(firebase: false, adjust: false) }
+        owner = player.flatMap { $0.isEmpty ? nil : $0 }
+        return changed
+    }
+
+    /// 登录请求返回至主线程回调之间，设备已有新会话时不转发旧玩家的事件。
+    public func matches(_ player: String?) -> Bool {
+        owner == nil || player == nil || player == owner
     }
 }
 

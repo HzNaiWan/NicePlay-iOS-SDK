@@ -84,37 +84,11 @@ public class Check : IBridge {
         throw new Exception("Expected NicePlayException " + code);
     }
     public static void Run() {
-        var settings = new NicePlaySettings { debug = true, adjustAppTokenAndroid = "old-a", adjustAppTokenIOS = "old-i" };
-        settings.adjustEventTokens.Add(new NicePlayEventToken { eventName = "np_login", token = "legacy" });
-        settings.androidSandbox.appToken = "a-test";
-        settings.androidProduction.appToken = "a-prod";
-        settings.iosSandbox.appToken = "i-test";
-        settings.iosProduction.appToken = "i-prod";
-#if UNITY_IOS
-        const string platform = "i";
-        var profile = settings.iosProduction;
-#else
-        const string platform = "a";
-        var profile = settings.androidProduction;
-#endif
-        var legacy = settings.ToOptions();
-        if (!legacy.adjustSandbox || legacy.adjustAppToken != "old-" + platform || legacy.adjustEventTokens.Count != 1)
-            throw new Exception("Adjust legacy options changed");
-        settings.useAdjustProfiles = true;
-        profile.attributionEnabled = true;
-        profile.deepLinkHosts = new[] { "promo.example.org" };
-        profile.eventTokens.Add(new NicePlayEventToken { eventName = "np_login", token = "prod01" });
-        var production = settings.ToOptions();
-        if (production.adjustAppToken != platform + "-prod" || production.adjustSandbox || !production.adjustAttributionEnabled ||
-            production.adjustEventTokens["np_login"] != "prod01" || production.adjustDeepLinkHosts[0] != "promo.example.org")
-            throw new Exception("Adjust production profile mismatch");
+        var settings = new NicePlaySettings { debug = true };
+        if (settings.ToOptions().adjustSandbox) throw new Exception("Debug must not select Adjust sandbox");
+        settings.debug = false;
         settings.adjustSandbox = true;
-        var sandbox = settings.ToOptions();
-        if (sandbox.adjustAppToken != platform + "-test" || !sandbox.adjustSandbox || sandbox.adjustAttributionEnabled ||
-            sandbox.adjustEventTokens.Count != 0 || sandbox.adjustDeepLinkHosts.Length != 0)
-            throw new Exception("Adjust crossed profile boundaries");
-        settings.iosSandbox = settings.androidSandbox = null;
-        if (settings.ToOptions().adjustAppToken != "") throw new Exception("Empty profile fell back to legacy");
+        if (!settings.ToOptions().adjustSandbox) throw new Exception("Explicit sandbox was ignored");
         Reject(() => NicePlaySDK.Analytics.SetConsent(true, true), NicePlayException.NotInitialized);
         var options = new NicePlayOptions { appId = "game", baseUrl = "https://example.com/api", appKey = "fixture" };
         Reject(() => NicePlaySDK.Init(options), NicePlayException.NotInitialized);
@@ -133,6 +107,8 @@ public class Check : IBridge {
         _ = NicePlaySDK.Analytics.HandleDeepLinkAsync("https://promo.example.org/one");
         if (method != "analytics.handleDeepLink" || payload != "{\"url\":\"https://promo.example.org/one\"}")
             throw new Exception("Adjust deep link payload mismatch");
+        _ = NicePlaySDK.Privacy.RequestConsentAsync();
+        if (method != "privacy.requestConsent") throw new Exception("Consent refresh not bridged");
         foreach (bool firebase in new[] {false, true})
         foreach (bool adjust in new[] {false, true}) {
             NicePlaySDK.Analytics.SetConsent(firebase, adjust);

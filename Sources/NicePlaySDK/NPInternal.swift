@@ -29,7 +29,7 @@ enum NPLog {
     }
 }
 
-/// 本地存储。游客标识和登录状态放钥匙串：卸载重装后还在，游客不会因为重装丢号，令牌也不会进 iCloud 备份；
+/// 游客标识和登录令牌只保存在本机钥匙串。重装不保证保留，玩家应先绑定可找回的账号。
 /// 其余（配置缓存、广告计数）放 UserDefaults。
 final class NPDeviceStore: NPStore {
     private static let secureKeys: Set<String> = [NPSessionManager.keyGuestId, NPSessionManager.keyUser]
@@ -38,26 +38,9 @@ final class NPDeviceStore: NPStore {
     private let lock = NSLock()
     private var cache: [String: String] = [:]
 
-    init(scope: NPStorageScope, legacyStorageBaseUrl: String) {
+    init(scope: NPStorageScope) {
         defaults = NPDefaultsStore(prefix: scope.defaultsPrefix)
         service = scope.keychainService
-        guard !legacyStorageBaseUrl.isEmpty else { return }
-        // 从同一版本的配置和钥匙串中成对取值。只复制一次游客号，旧数据保留，
-        // 不读取旧登录令牌、角色、同意记录或购买缓存。
-        let previous = UserDefaults.standard.string(forKey: "niceplay.np.init")
-        let config = previous ?? UserDefaults.standard.string(forKey: "runeplay.rp.init")
-        let key = NPSessionManager.keyGuestId
-        guard scope.permitsGuestImport(from: legacyStorageBaseUrl, legacyConfig: config),
-              read(baseQuery(key)) == nil, read(baseQuery(NPSessionManager.keyUser)) == nil else { return }
-        let old = previous == nil ? baseQuery("rp.guest_id", in: "com.runeplay.sdk") : baseQuery(key, in: "com.niceplay.sdk")
-        guard let guest = read(old), guest.count >= 16 else { return }
-        // 使用全局唯一的钥匙串记录，防止使用另一环境重复认领和删除账号后旧游客复活。
-        let claim = baseQuery("np.4.guest_import", in: "com.niceplay.sdk")
-        guard insert(claim, scope.digest) == errSecSuccess else { return }
-        if insert(baseQuery(key), guest) != errSecSuccess {
-            _ = SecItemDelete(claim as CFDictionary)
-            NPLog.w("Guest import failed")
-        }
     }
 
     func string(_ key: String) -> String? {
@@ -111,8 +94,8 @@ final class NPDeviceStore: NPStore {
         return SecItemAdd(attributes as CFDictionary, nil)
     }
 
-    private func baseQuery(_ key: String, in namespace: String? = nil) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: namespace ?? service, kSecAttrAccount as String: key]
+    private func baseQuery(_ key: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
     }
 }
 

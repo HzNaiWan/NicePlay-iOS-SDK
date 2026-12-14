@@ -16,6 +16,16 @@ import unity_binary as u
 
 
 class ContractTests(unittest.TestCase):
+    def test_manifest_preserves_case_sensitive_component_order_on_all_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)
+            for name in ("Demo/project.yml", "Demo/Sources/DemoApp.swift", "Demo/Podfile.example",
+                         "Link/Dependencies.swift", "Demo.txt"):
+                b.write(package / name, name)
+            names = [row.split("  ", 1)[1] for row in b.sums(package).splitlines()]
+            self.assertEqual(names, ["Demo/Podfile.example", "Demo/Sources/DemoApp.swift",
+                                     "Demo/project.yml", "Demo.txt", "Link/Dependencies.swift"])
+
     def test_pod_demo_uses_only_one_package_manager(self):
         source = b.text(b.IOS / "Demo/project.yml")
         pods = b.pod_demo_spec(source)
@@ -99,16 +109,17 @@ class ContractTests(unittest.TestCase):
         self.assertGreater(len(expected), 5)
         self.assertEqual(set(), expected - actual)
 
-    def test_consent_and_migration_contract(self):
+    def test_consent_and_fresh_install_contract(self):
         swift = b.text(b.IOS / "Sources/NicePlaySDK/NicePlayBridge.swift")
         managed = b.text(b.UNITY / "Runtime/NicePlaySDK.cs")
         android = b.text(b.ROOT / "niceplay-android/niceplay-sdk/src/main/kotlin/com/niceplay/sdk/bridge/NicePlayBridge.kt")
         for source in (swift, managed, android):
-            for key in ("analytics.setConsent", "firebase", "adjust", "analytics.adid", "analytics.attribution",
+            for key in ("privacy.requestConsent", "analytics.setConsent", "firebase", "adjust", "analytics.adid", "analytics.attribution",
                         "analytics.lastDeepLink", "analytics.handleDeepLink", "analytics.attributionChanged", "analytics.deepLink"):
                 self.assertIn(f'"{key}"', source)
         for source in (swift, android, b.text(b.UNITY / "Runtime/NicePlayModels.cs"), b.text(b.UNITY / "Runtime/NicePlaySettings.cs")):
-            self.assertIn("legacyStorageBaseUrl", source)
+            self.assertNotIn("legacyStorageBaseUrl", source)
+            self.assertNotIn("adjustPurchaseEventToken", source)
         self.assertNotIn("identifierForVendor", b.text(b.IOS / "Sources/NicePlaySDK/NPInternal.swift"))
         for key in ("FacebookAutoLogAppEventsEnabled", "FacebookAdvertiserIDCollectionEnabled",
                     "FIREBASE_ANALYTICS_COLLECTION_ENABLED", "FirebaseCrashlyticsCollectionEnabled"):
@@ -127,7 +138,7 @@ class ContractTests(unittest.TestCase):
         privacy = b.text(b.IOS / "Sources/NicePlaySDK/NPPrivacy.swift")
         for method in ("requestConsent", "showPrivacyOptions"):
             body = privacy.split("public func " + method + "(", 1)[1].split("\n    }", 1)[0]
-            self.assertIn("guard NPStartupPolicy.hasAdMobAppID", body)
+            self.assertRegex(body, r"guard (?:!presentingConsent, )?NPStartupPolicy\.hasAdMobAppID")
         self.assertIn("umpUpdated = previouslyUpdated", body)
 
 
@@ -166,7 +177,7 @@ class DistributionTests(unittest.TestCase):
             f.writestr("com/niceplay/sdk/core/NpOrder.class", b"adjustClientVersion")
         classes = BytesIO()
         with zipfile.ZipFile(classes, "w") as f:
-            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"analytics.setConsent legacyStorageBaseUrl analytics.adid")
+            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"analytics.setConsent privacy.requestConsent analytics.adid")
             f.writestr("com/niceplay/sdk/bridge/NicePlayBridge$1.class", b" ".join(u.ADJUST_BRIDGE))
         with zipfile.ZipFile(self.aar, "w") as f:
             f.writestr("classes.jar", classes.getvalue())
@@ -241,7 +252,7 @@ class DistributionTests(unittest.TestCase):
             f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"old-bridge")
         with zipfile.ZipFile(self.aar, "w") as f:
             f.writestr("classes.jar", buf.getvalue())
-        with self.assertRaisesRegex(ValueError, "consent or migration"):
+        with self.assertRaisesRegex(ValueError, "first release contract"):
             self.stage()
 
     def test_pre_adjust_binary_rejected(self):

@@ -109,7 +109,7 @@ public struct NPPrivacyConfig {
         agreementVersion = j.int("agreementVersion", 1)
         krTermsEnabled = j.bool("krTermsEnabled")
         deleteCoolingDays = j.int("deleteCoolingDays")
-        guestPayEnabled = j.bool("guestPayEnabled", true)
+        guestPayEnabled = false
     }
 }
 
@@ -161,7 +161,7 @@ public struct NPUser: Equatable {
     /// 这次登录是怎么来的，见 `NPLoginReason`。游戏可以据此决定要不要重新进服
     public let loginReason: String
 
-    public var isGuest: Bool { !binds.contains { $0.authType != NPAuthType.guest } }
+    public var isGuest: Bool { !binds.contains { [NPAuthType.google, NPAuthType.facebook, NPAuthType.apple, NPAuthType.tiktok].contains($0.authType) } }
 
     /// 账号是否已申请注销、还在冷静期内
     public var isDeletionPending: Bool { deleteAt > 0 }
@@ -435,9 +435,9 @@ public struct NPOrder {
         productCode = json.str("productCode")
         productType = json.int("productType", 1)
         payChannel = json.str("payChannel")
-        status = json.int("status")
-        deliveryMode = json.int("deliveryMode")
-        deliveryStatus = json.int("deliveryStatus")
+        status = NPAdjustPolicy.positiveVersion(json["status"]) ?? 0
+        deliveryMode = NPAdjustPolicy.positiveVersion(json["deliveryMode"]) ?? 0
+        deliveryStatus = NPAdjustPolicy.positiveVersion(json["deliveryStatus"]) ?? 0
         needClientDeliver = json.bool("needClientDeliver")
         isExplicitSandbox = NPAdjustPolicy.boolean(json["sandbox"])
         adjustClientVersion = NPAdjustPolicy.positiveVersion(json["adjustClientVersion"])

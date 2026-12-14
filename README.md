@@ -2,12 +2,12 @@
 
 适用于 iOS 15 及以上，使用 Swift 5 语言模式。源码包包含协议核心 NicePlayCore、游戏接入模块 NicePlaySDK 和示例应用。
 
-## 从旧版升级
+## 首次安装
 
-- 使用 `niceplay-ios-0.3.4-source.zip` 整体替换旧版引用，清理同一 SDK 的重复引用，重新编译宿主。不要把其他版本的二进制和此版源码混用。
-- **有未绑定游客时先验证原地升级。** 新版按游戏和服务地址隔离数据。只有原地址明确、游戏编号与旧缓存匹配、旧游客标识有效且新分区还未创建游客时，才尝试一次性导入。第一次初始化之前设置 `options.legacyStorageBaseUrl` 为原服务地址。新装和历史环境未知时留空。
-- 不导入旧登录令牌和授权记录。引导绑定用户使用原渠道重新登录。覆盖安装后比较游戏角色、区服、余额、存档及待发货订单。同一进程切换游戏或环境需重启。
-- `NicePlay.initialize` 返回 `Bool`。检查返回值后再启动。若曾直接保存函数引用，检查引用类型。Firebase 与 Adjust 的本次运行授权默认关闭。旧版购买令牌只用于防止普通事件误报，购买收入改由后台配置。
+- 统一使用同一候选构建。内部编译使用仓库源码，对外交付采用 XCFramework 和配套的 SwiftPM 或 CocoaPods 清单。
+- 游戏编号与服务地址共同隔离本地身份和缓存。游客可以试玩，付款前先绑定账号。重装和换机后通过原账号找回。
+- 切换游戏或环境请重启进程，切号后核对角色、区服和权益。
+- 检查 `NicePlay.initialize` 的返回值。Firebase 和 Adjust 需分别取得授权。后台按平台发布应用令牌、事件映射与购买收入策略。
 
 ## 编译与测试
 
@@ -74,7 +74,6 @@ func application(_ application: UIApplication, didFinishLaunchingWithOptions lau
     var options = NicePlayOptions(baseURL: "https://sdk.example.org", appId: "10001", appKey: "后台里的 appKey")
     options.googleClientID = "xxx.apps.googleusercontent.com"   // 同一个值要加到后台 Google 渠道的客户端 ID 列表
     options.adjustSandbox = true   // 仅测试包。正式包必须设为 false
-    // 仅旧地址已确认的原地升级，在此设置 options.legacyStorageBaseUrl
     return NicePlay.initialize(options, application: application, launchOptions: launchOptions)
 }
 

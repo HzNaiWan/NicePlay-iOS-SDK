@@ -51,6 +51,8 @@ public enum NPErrorCode {
     public static let serverProductMismatch = 2206
     public static let serverStoreUnavailable = 2207
     public static let serverAlreadyOwned = 2208
-    /// 后台关了游客付款，玩家需要先绑定账号
+    /// 订单状态或归属不符，展示服务器返回的具体原因
+    public static let serverOrderStateInvalid = 2210
+    /// 付款前需要先绑定账号
     public static let serverGuestPayDisabled = 2212
 }
