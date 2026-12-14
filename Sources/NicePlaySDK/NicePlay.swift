@@ -124,6 +124,7 @@ public enum NicePlay {
                     onEvent: { name, params in analytics.builtin(name, params) },
                     lastRole: { roles.lastRole },
                     currentUser: { session.currentUser },
+                    guestPayEnabled: { initConfig.appId == options.appId && initConfig.privacy.guestPayEnabled },
                     onGuestPayBlocked: { presenter in Task { await promptBindForPay(from: presenter) } })
         client.onSessionRejected = { error in
             Task { @MainActor in onSessionRejected(error) }

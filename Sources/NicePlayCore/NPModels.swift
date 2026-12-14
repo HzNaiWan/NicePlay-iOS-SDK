@@ -107,7 +107,7 @@ public struct NPPrivacyConfig {
     public let krTermsEnabled: Bool
     /// 注销冷静期天数，0 表示立即注销
     public let deleteCoolingDays: Int
-    /// 是否允许只有游客身份的玩家付款
+    /// 只有服务端明确返回布尔 true 才允许在线游客新下单。最终权限由下单接口复核。
     public let guestPayEnabled: Bool
 
     public init(json: [String: Any]?) {
@@ -129,7 +129,7 @@ public struct NPPrivacyConfig {
         agreementVersion = j.int("agreementVersion", 1)
         krTermsEnabled = j.bool("krTermsEnabled")
         deleteCoolingDays = j.int("deleteCoolingDays")
-        guestPayEnabled = false
+        guestPayEnabled = NPAdjustPolicy.boolean(j["guestPayEnabled"]) == true
     }
 }
 

@@ -2,15 +2,22 @@ import Foundation
 
 /// 把购买凭据提交给服务器校验失败后，这笔购买接下来怎么办。规则见接口文档 /pay/verify。
 public enum NPPurchaseRules {
-    /// 新下单需要可用网络会话和可找回的登录方式；不影响历史交易补单。
+    /// 未指定当前游戏策略时，保留默认要求绑定的行为及原有接口。
     public static func validateBuyer(_ user: NPUser?) throws {
+        try validateBuyer(user, guestPayEnabled: false)
+    }
+
+    /// 游客开关只影响在线新下单，不影响历史交易验单、补发和确认。
+    public static func validateBuyer(_ user: NPUser?, guestPayEnabled: Bool) throws {
         guard let user else { throw NPError(NPErrorCode.notLoggedIn, "Sign in before purchasing") }
         if user.offline { throw NPError(NPErrorCode.network, "Reconnect before purchasing") }
         guard !user.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !user.userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NPError(NPErrorCode.notLoggedIn, "Sign in before purchasing")
         }
-        if user.isGuest { throw NPError(NPErrorCode.serverGuestPayDisabled, "Link an account before purchasing") }
+        if user.isGuest && !guestPayEnabled {
+            throw NPError(NPErrorCode.serverGuestPayDisabled, "Link an account before purchasing")
+        }
     }
 
     /// 只有同一会话下有效的苹果已支付订单，才能触发成功事件或结束 StoreKit 交易。

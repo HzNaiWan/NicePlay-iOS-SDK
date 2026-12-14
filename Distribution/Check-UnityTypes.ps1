@@ -18,7 +18,7 @@ function Build-NicePlayCheck($name, [string[]]$sources, [Microsoft.CodeAnalysis.
   if ($name -like "NicePlay.Check.*") {
     $testAssembly = [Reflection.Assembly]::Load($stream.ToArray())
     $testAssembly.GetType("NicePlay.Check").GetMethod("Run").Invoke($null, @())
-    Write-Host "Runtime isolation, consent and six feature contracts ok"
+    Write-Host "Runtime isolation, consent, guest payment and six feature contracts ok"
   }
   Write-Host "$name ok $($stream.Length) bytes"
   $ref = [Microsoft.CodeAnalysis.MetadataReference]::CreateFromImage($stream.ToArray())
@@ -83,8 +83,48 @@ public class Check : IBridge {
         catch (NicePlayException e) { if (e.Code == code) return; throw; }
         throw new Exception("Expected NicePlayException " + code);
     }
+    private static void CheckGuestPayments() {
+        var update = typeof(Dispatcher).GetMethod("Update", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var dispatcher = new Dispatcher();
+        foreach (bool allowed in new[] { false, true }) {
+            var bridge = allowed ? new SimulatedBridge(true) : new SimulatedBridge();
+            string Invoke(string command, int expected = 0) {
+                int? code = null;
+                string json = null;
+                var id = Dispatcher.Register((result, payload) => { code = result; json = payload; });
+                bridge.Invoke(id, command, "{}");
+                update.Invoke(dispatcher, null);
+                if (code != expected) throw new Exception(command + " expected " + expected + ", got " + code);
+                return json;
+            }
+            string config = Invoke("start");
+            if (config != bridge.Query("initConfig", null) || !config.Contains("\"guestPayEnabled\":" + (allowed ? "true" : "false")))
+                throw new Exception("Editor config and guest payment policy disagree");
+            Invoke("pay.purchase", NicePlayException.NotLoggedIn);
+            Invoke("loginGuest");
+            foreach (var command in new[] {"pay.purchase", "pay.purchaseWithMyCard"})
+                Invoke(command, allowed ? 0 : 2212);
+            Invoke("pay.recoverPurchases");
+            Invoke("pay.restorePurchases");
+            Invoke("pay.pendingDeliveries");
+            Invoke("pay.confirmDelivered");
+            Invoke("bind");
+            Invoke("pay.purchase");
+            Invoke("pay.purchaseWithMyCard");
+            Invoke("logout");
+            Invoke("pay.purchase", NicePlayException.NotLoggedIn);
+        }
+    }
     public static void Run() {
+        CheckGuestPayments();
         var settings = new NicePlaySettings { debug = true };
+        if (settings.ToOptions().editorGuestPayEnabled ||
+            !Attribute.IsDefined(typeof(NicePlayOptions).GetField("editorGuestPayEnabled"), typeof(NonSerializedAttribute)))
+            throw new Exception("The editor guest switch must default to off and stay out of native initialization");
+#if UNITY_EDITOR
+        settings.editorGuestPayEnabled = true;
+        if (!settings.ToOptions().editorGuestPayEnabled) throw new Exception("Editor simulation setting was ignored");
+#endif
         if (settings.ToOptions().adjustSandbox) throw new Exception("Debug must not select Adjust sandbox");
         settings.debug = false;
         settings.adjustSandbox = true;
@@ -102,6 +142,9 @@ public class Check : IBridge {
         options.appId = "other";
         Reject(() => NicePlaySDK.Init(options), NicePlayException.BadRequest);
         if (inits != 1) throw new Exception("Native SDK initialized more than once");
+        _ = NicePlaySDK.Pay.PurchaseAsync(new NicePlayPurchase("coins"));
+        if (method != "pay.purchase" || payload.Contains("guestPayEnabled") || payload.Contains("editorGuestPayEnabled"))
+            throw new Exception("Native purchase must not override the game policy");
         if (NicePlaySDK.Analytics.Adid != "synthetic" || NicePlaySDK.Analytics.LastDeepLink != "https://promo.example.org/one")
             throw new Exception("Adjust bridge query mismatch");
         _ = NicePlaySDK.Analytics.HandleDeepLinkAsync("https://promo.example.org/one");
@@ -147,7 +190,7 @@ public class Check : IBridge {
 }
 }
 '@
-foreach ($platform in @("UNITY_ANDROID","UNITY_IOS")) {
+foreach ($platform in @("UNITY_EDITOR","UNITY_ANDROID","UNITY_IOS")) {
   $define = "#define $platform" + [Environment]::NewLine
   $settings = $define + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/NicePlaySettings.cs") -Raw)
   $checked = Build-NicePlayCheck "NicePlay.Check.$platform" ($files + @($stubs, $settings, ($define + $runtimeChecks))) $base

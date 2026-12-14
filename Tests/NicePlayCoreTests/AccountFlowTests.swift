@@ -128,7 +128,12 @@ final class AccountFlowTests: XCTestCase {
         XCTAssertFalse(old.krTermsEnabled)
         XCTAssertEqual(old.deleteCoolingDays, 0)
         XCTAssertFalse(old.guestPayEnabled)
-        XCTAssertFalse(privacy("{\"guestPayEnabled\":true}").guestPayEnabled)
+        XCTAssertTrue(privacy("{\"guestPayEnabled\":true}").guestPayEnabled)
+        for value in ["\"true\"", "\"1\"", "1", "1.0", "0", "false", "null", "{}", "[true]"] {
+            XCTAssertFalse(privacy("{\"guestPayEnabled\":\(value)}").guestPayEnabled, value)
+        }
+        XCTAssertFalse(NPInitConfig(raw: ["guestPayEnabled": true]).privacy.guestPayEnabled)
+        XCTAssertFalse(NPInitConfig(raw: ["privacy": true]).privacy.guestPayEnabled)
         let new = privacy("{\"agreementVersion\":3,\"krTermsEnabled\":true,\"deleteCoolingDays\":7,\"guestPayEnabled\":false}")
         XCTAssertEqual(new.agreementVersion, 3)
         XCTAssertTrue(new.krTermsEnabled)

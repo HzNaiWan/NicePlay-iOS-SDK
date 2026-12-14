@@ -97,7 +97,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(native, set(re.findall(r'extern \w+ (np_bridge_\w+)\(', cs)))
         self.assertIn("RuntimeInitializeLoadType.SubsystemRegistration", cs)
         managed = b.text(b.UNITY / "Runtime/NicePlaySDK.cs")
-        self.assertIn("if (Application.isEditor) created = new SimulatedBridge();", managed)
+        self.assertIn("if (Application.isEditor) created = new SimulatedBridge(options.editorGuestPayEnabled);", managed)
         for file in u.CORE:
             self.assertNotIn("#if UNITY_", b.text(b.UNITY / "Runtime" / file))
 

@@ -13,6 +13,7 @@ public final class NPPay {
     private let api: NPAPI
     private let retryBook: NPPurchaseRetryBook
     private let currentUser: () -> NPUser?
+    private let guestPayEnabled: () -> Bool
     private let errors: NPErrorReporter
     private let onEntitlements: (Set<String>) -> Void
     private let onPaid: (NPOrder, NPProduct?) -> Void
@@ -32,10 +33,12 @@ public final class NPPay {
 
     init(api: NPAPI, store: NPStore, errors: NPErrorReporter, onEntitlements: @escaping (Set<String>) -> Void, onPaid: @escaping (NPOrder, NPProduct?) -> Void,
          onEvent: @escaping (String, [String: String]) -> Void, lastRole: @escaping () -> NPRole?,
-         currentUser: @escaping () -> NPUser?, onGuestPayBlocked: @escaping (UIViewController?) -> Void) {
+         currentUser: @escaping () -> NPUser?, guestPayEnabled: @escaping () -> Bool,
+         onGuestPayBlocked: @escaping (UIViewController?) -> Void) {
         self.api = api
         self.retryBook = NPPurchaseRetryBook(store: store)
         self.currentUser = currentUser
+        self.guestPayEnabled = guestPayEnabled
         self.errors = errors
         self.onEntitlements = onEntitlements
         self.onPaid = onPaid
@@ -89,13 +92,13 @@ public final class NPPay {
     /// 购买。返回的订单已经入账（`isPaid`）。
     ///
     /// 没填 `roleId` 时用最近一次 `NicePlay.reportRole` 上报的角色。
-    /// 当前玩家只有游客身份时，SDK 提示玩家先绑定账号，并抛 `NPErrorCode.serverGuestPayDisabled`。
+    /// 当前游戏未开放游客付款，或服务端下单时返回 2212，SDK 会提示绑定并抛 `NPErrorCode.serverGuestPayDisabled`。
     /// - Throws: 玩家取消时 `NPError.isCancelled` 为 true；付款待确认（如“请求购买”等家长批准）时错误码为 2205，批准后 SDK 会自动入账并刷新权益。
     public func purchase(_ request: NPPurchaseRequest, from presenter: UIViewController? = nil) async throws -> NPOrder {
         guard !purchasing else { throw NPError(NPErrorCode.busy, "Purchase already in progress") }
         let user = currentUser()
         do {
-            try NPPurchaseRules.validateBuyer(user)
+            try NPPurchaseRules.validateBuyer(user, guestPayEnabled: guestPayEnabled())
         } catch let error as NPError {
             if error.code == NPErrorCode.serverGuestPayDisabled { onGuestPayBlocked(presenter) }
             throw error
@@ -113,8 +116,10 @@ public final class NPPay {
                 onEvent(error.isCancelled ? NPEvents.purchaseCancelled : NPEvents.purchaseFailed,
                         ["product": request.productCode, "channel": channel, "code": String(error.code)])
             }
-            // 下单时服务端复核绑定状态
-            if error.code == NPErrorCode.serverGuestPayDisabled { onGuestPayBlocked(presenter) }
+            // 游戏配置可能已变化。迟到的拒绝不得让新登录的玩家看到上一笔订单的提示。
+            if error.code == NPErrorCode.serverGuestPayDisabled, user?.token == api.client.token {
+                onGuestPayBlocked(presenter)
+            }
             throw error
         }
     }

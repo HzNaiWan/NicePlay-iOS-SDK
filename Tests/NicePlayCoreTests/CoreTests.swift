@@ -334,7 +334,60 @@ final class RulesAndReporterTests: XCTestCase {
         XCTAssertNoThrow(try NPPurchaseRules.validateBuyer(NPUser(json: bound)))
     }
 
-    func testOnlyKnownThirdPartyBindingsAllowGuestToPurchase() {
+    func testGuestPaymentOnlyRelaxesBindingForOnlineBuyers() throws {
+        let guest: JSON = ["userId": "p", "token": "session", "binds": [["authType": "GUEST"]]]
+        let player = NPUser(json: guest)
+        XCTAssertTrue(player.isGuest)
+        XCTAssertNoThrow(try NPPurchaseRules.validateBuyer(player, guestPayEnabled: true))
+        for enabled in [true, false] {
+            func reject(_ user: NPUser?, _ code: Int) {
+                XCTAssertThrowsError(try NPPurchaseRules.validateBuyer(user, guestPayEnabled: enabled)) {
+                    XCTAssertEqual(($0 as? NPError)?.code, code)
+                }
+            }
+            reject(nil, NPErrorCode.notLoggedIn)
+            reject(NPUser(json: guest, offline: true), NPErrorCode.network)
+            reject(NPUser(json: ["token": "session", "userId": " "]), NPErrorCode.notLoggedIn)
+            reject(NPUser(json: ["token": " ", "userId": "p"]), NPErrorCode.notLoggedIn)
+            if !enabled { reject(player, 2212) }
+            var bound = guest
+            bound["binds"] = [["authType": "APPLE"]]
+            XCTAssertNoThrow(try NPPurchaseRules.validateBuyer(NPUser(json: bound), guestPayEnabled: enabled))
+        }
+    }
+
+    func testGuestPaymentServerRecheckAndRecoveryAreIndependent() async throws {
+        let transport = FakeTransport()
+        let api = newAPI(transport)
+        let session = NPSessionManager(api: api, store: NPMemoryStore())
+        let json = #"{"appId":"10001","privacy":{"guestPayEnabled":true}}"#
+        transport.ok("/init", json)
+        let config = try await api.initConfig()
+        XCTAssertTrue(config.privacy.guestPayEnabled)
+        let other = try XCTUnwrap(NPStorageScope(appId: "10002", baseURL: "https://sdk.example.test"))
+        XCTAssertNil(other.cachedConfig(json))
+        transport.ok("/login/guest", userJSON())
+        let user = try await session.loginGuest()
+        try NPPurchaseRules.validateBuyer(user, guestPayEnabled: config.privacy.guestPayEnabled)
+        transport.fail("/pay/order/create", 2212)
+        let error = await npError {
+            _ = try await api.createOrder(payChannel: NPPayChannel.apple, NPPurchaseRequest(productCode: "coins"))
+        }
+        XCTAssertEqual(error?.code, NPErrorCode.serverGuestPayDisabled)
+        transport.ok("/init", #"{"appId":"10001","privacy":{"guestPayEnabled":false}}"#)
+        let refreshed = try await api.initConfig()
+        XCTAssertThrowsError(try NPPurchaseRules.validateBuyer(user, guestPayEnabled: refreshed.privacy.guestPayEnabled))
+        let paid = #"{"orderId":"123","productCode":"coins","payChannel":"APPLE","status":2,"deliveryStatus":2}"#
+        transport.ok("/pay/verify", paid)
+        transport.ok("/pay/order/confirm", paid)
+        let order = try await api.verifyApple(transactionId: "1", orderId: nil)
+        try NPPurchaseRules.validateSettlement(order, expectedOrderId: nil)
+        let confirmed = try await api.confirmOrder(orderId: order.orderId)
+        XCTAssertTrue(NPPurchaseRules.canFinish(confirmed))
+        XCTAssertEqual(transport.requests.filter { $0.url.hasSuffix("/pay/order/create") }.count, 1)
+    }
+
+    func testOnlyKnownThirdPartyBindingsMakeAPlayerNonGuest() {
         func player(_ authType: String) -> NPUser {
             NPUser(json: ["authType": "GUEST", "binds": [["authType": "GUEST"], ["authType": authType]]])
         }

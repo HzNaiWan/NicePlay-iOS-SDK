@@ -139,15 +139,21 @@ final class LiveServerTests: XCTestCase {
         }
     }
 
-    func testGuestOrderRequiresAccountBinding() async throws {
+    func testGuestOrderMatchesConfiguredPolicy() async throws {
         guard env["NP_MOCK_STORE_CTL"]?.isEmpty == false else { throw XCTSkip("NP_MOCK_STORE_CTL not set") }
         let (api, session) = try make(NPMemoryStore())
-        _ = try await session.loginGuest()
-        let error = await npError {
-            _ = try await api.createOrder(payChannel: NPPayChannel.apple,
-                NPPurchaseRequest(productCode: env["NP_PRODUCT_CODE"] ?? "coins_100", roleId: "r-1001"))
+        let config = try await api.initConfig()
+        let guest = try await session.loginGuest()
+        XCTAssertTrue(guest.isGuest)
+        let request = NPPurchaseRequest(productCode: env["NP_PRODUCT_CODE"] ?? "coins_100", roleId: "r-1001")
+        if config.privacy.guestPayEnabled {
+            let ticket = try await api.createOrder(payChannel: NPPayChannel.apple, request)
+            XCTAssertFalse(ticket.orderId.isEmpty)
+            XCTAssertNotNil(UUID(uuidString: ticket.appAccountToken))
+        } else {
+            let error = await npError { _ = try await api.createOrder(payChannel: NPPayChannel.apple, request) }
+            XCTAssertEqual(error?.code, NPErrorCode.serverGuestPayDisabled)
         }
-        XCTAssertEqual(error?.code, NPErrorCode.serverGuestPayDisabled)
     }
 
     func testApplePurchaseVerifyAndRecovery() async throws {

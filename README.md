@@ -5,7 +5,7 @@
 ## 首次安装
 
 - 统一使用同一候选构建。内部编译使用仓库源码，对外交付采用 XCFramework 和配套的 SwiftPM 或 CocoaPods 清单。
-- 游戏编号与服务地址共同隔离本地身份和缓存。游客可以试玩，付款前先绑定账号。重装和换机后通过原账号找回。
+- 游戏编号与服务地址共同隔离本地身份和缓存。游客可以试玩，默认须先绑定账号才能付款。即使游戏开放游客付款，也建议先绑定，降低重装或换机丢失账号的风险。
 - 切换游戏或环境请重启进程，切号后核对角色、区服和权益。
 - 检查 `NicePlay.initialize` 的返回值。Firebase 和 Adjust 需分别取得授权。后台按平台发布应用令牌、事件映射与购买收入策略。
 
@@ -111,6 +111,10 @@ do {
 - **角色上报**：创建角色、进入游戏、升级、退出时调 `try await NicePlay.reportRole(NPRoleEvent.enter, role: NPRole(roleId: "角色ID", roleName: "名字", serverId: "1", level: 12))`。角色显示在后台玩家详情里；之后下单没填角色时 SDK 自动补上。没网时先存本地，联网补报。
 
 ### 4. 支付
+
+当前游戏的 `NicePlay.initConfig.privacy.guestPayEnabled` 只有在后台返回布尔值 `true` 时才开放在线游客新下单。字段缺失、类型错误或关闭时，游客须先绑定。未登录或离线的玩家不能靠开关付款。游戏切换配置后，重新调用 `NicePlay.start()` 获取最新配置。
+
+下单时服务器会再次检查权限。即便缓存允许，服务端仍可能返回 `2212`（`NPErrorCode.serverGuestPayDisabled`）。SDK 会提示玩家绑定，游戏无需重复弹窗。绑定完成后由玩家重新发起购买。关闭游客付款不会阻断原账号已购订单的验单、恢复、补发或发货确认。
 
 ```swift
 let products = try await NicePlay.pay.queryProducts()   // localizedPrice 为空的商品不要展示购买入口
