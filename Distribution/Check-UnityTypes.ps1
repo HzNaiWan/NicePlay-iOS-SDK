@@ -15,7 +15,7 @@ function Build-NicePlayCheck($name, [string[]]$sources, [Microsoft.CodeAnalysis.
   $stream=[IO.MemoryStream]::new()
   $status=$assembly.Emit($stream)
   if(-not $status.Success) {throw ($status.Diagnostics -join [Environment]::NewLine)}
-  if ($name -eq "NicePlay.Check") {
+  if ($name -like "NicePlay.Check.*") {
     $testAssembly = [Reflection.Assembly]::Load($stream.ToArray())
     $testAssembly.GetType("NicePlay.Check").GetMethod("Run").Invoke($null, @())
     Write-Host "Runtime app/environment isolation and consent calls ok"
@@ -70,7 +70,11 @@ public class Check : IBridge {
     private static int inits;
     private static string method, payload;
     public void Init(string json) { inits++; }
-    public string Query(string name, string args) { return "{}"; }
+    public string Query(string name, string args) {
+        if (name == "analytics.adid") return "{\"value\":\"synthetic\"}";
+        if (name == "analytics.lastDeepLink") return "{\"url\":\"https://promo.example.org/one\"}";
+        return "{}";
+    }
     public void Invoke(int id, string name, string args) { method = name; payload = args; }
     private static void Reject(Action action, int code) {
         try { action(); }
@@ -78,6 +82,37 @@ public class Check : IBridge {
         throw new Exception("Expected NicePlayException " + code);
     }
     public static void Run() {
+        var settings = new NicePlaySettings { debug = true, adjustAppTokenAndroid = "old-a", adjustAppTokenIOS = "old-i" };
+        settings.adjustEventTokens.Add(new NicePlayEventToken { eventName = "np_login", token = "legacy" });
+        settings.androidSandbox.appToken = "a-test";
+        settings.androidProduction.appToken = "a-prod";
+        settings.iosSandbox.appToken = "i-test";
+        settings.iosProduction.appToken = "i-prod";
+#if UNITY_IOS
+        const string platform = "i";
+        var profile = settings.iosProduction;
+#else
+        const string platform = "a";
+        var profile = settings.androidProduction;
+#endif
+        var legacy = settings.ToOptions();
+        if (!legacy.adjustSandbox || legacy.adjustAppToken != "old-" + platform || legacy.adjustEventTokens.Count != 1)
+            throw new Exception("Adjust legacy options changed");
+        settings.useAdjustProfiles = true;
+        profile.attributionEnabled = true;
+        profile.deepLinkHosts = new[] { "promo.example.org" };
+        profile.eventTokens.Add(new NicePlayEventToken { eventName = "np_login", token = "prod01" });
+        var production = settings.ToOptions();
+        if (production.adjustAppToken != platform + "-prod" || production.adjustSandbox || !production.adjustAttributionEnabled ||
+            production.adjustEventTokens["np_login"] != "prod01" || production.adjustDeepLinkHosts[0] != "promo.example.org")
+            throw new Exception("Adjust production profile mismatch");
+        settings.adjustSandbox = true;
+        var sandbox = settings.ToOptions();
+        if (sandbox.adjustAppToken != platform + "-test" || !sandbox.adjustSandbox || sandbox.adjustAttributionEnabled ||
+            sandbox.adjustEventTokens.Count != 0 || sandbox.adjustDeepLinkHosts.Length != 0)
+            throw new Exception("Adjust crossed profile boundaries");
+        settings.iosSandbox = settings.androidSandbox = null;
+        if (settings.ToOptions().adjustAppToken != "") throw new Exception("Empty profile fell back to legacy");
         Reject(() => NicePlaySDK.Analytics.SetConsent(true, true), NicePlayException.NotInitialized);
         var options = new NicePlayOptions { appId = "game", baseUrl = "https://example.com/api", appKey = "fixture" };
         Reject(() => NicePlaySDK.Init(options), NicePlayException.NotInitialized);
@@ -91,6 +126,11 @@ public class Check : IBridge {
         options.appId = "other";
         Reject(() => NicePlaySDK.Init(options), NicePlayException.BadRequest);
         if (inits != 1) throw new Exception("Native SDK initialized more than once");
+        if (NicePlaySDK.Analytics.Adid != "synthetic" || NicePlaySDK.Analytics.LastDeepLink != "https://promo.example.org/one")
+            throw new Exception("Adjust bridge query mismatch");
+        _ = NicePlaySDK.Analytics.HandleDeepLinkAsync("https://promo.example.org/one");
+        if (method != "analytics.handleDeepLink" || payload != "{\"url\":\"https://promo.example.org/one\"}")
+            throw new Exception("Adjust deep link payload mismatch");
         foreach (bool firebase in new[] {false, true})
         foreach (bool adjust in new[] {false, true}) {
             NicePlaySDK.Analytics.SetConsent(firebase, adjust);
@@ -101,4 +141,8 @@ public class Check : IBridge {
 }
 }
 '@
-$checked = Build-NicePlayCheck "NicePlay.Check" ($files + @($stubs, $runtimeChecks)) $base
+foreach ($platform in @("UNITY_ANDROID","UNITY_IOS")) {
+  $define = "#define $platform" + [Environment]::NewLine
+  $settings = $define + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/NicePlaySettings.cs") -Raw)
+  $checked = Build-NicePlayCheck "NicePlay.Check.$platform" ($files + @($stubs, $settings, ($define + $runtimeChecks))) $base
+}

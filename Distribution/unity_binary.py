@@ -25,6 +25,8 @@ GLUE = ("Runtime/Internal/NativeAdapters.cs", "Runtime/NicePlaySettings.cs",
         "Editor/NicePlaySettingsEditor.cs", "Editor/NicePlayAndroidPostProcess.cs",
         "Editor/NicePlayIOSPostProcess.cs", "Editor/NicePlayDependencies.xml")
 DLL = "NicePlay.Core.dll"
+ADJUST_BRIDGE = (b"analytics.handleDeepLink", b"analytics.attributionChanged", b"analytics.lastDeepLink",
+                 b"analytics.attribution", b"analytics.deepLink")
 
 
 def editor(unity: Path, cwd: Path, *args):
@@ -104,8 +106,15 @@ def check_android(aar: Path, jar: Path):
             code = compiled.read(bridge)
             require(all(key in code for key in (b"analytics.setConsent", b"legacyStorageBaseUrl")),
                     "Android bridge lacks the 4.0 consent or migration contract")
+            code += b"".join(compiled.read(n) for n in compiled.namelist()
+                             if n.startswith(bridge[:-6] + "$") and n.endswith(".class"))
+            require(all(key in code for key in ADJUST_BRIDGE + (b"analytics.adid",)),
+                    "Android bridge lacks the Adjust contract")
     with zipfile.ZipFile(jar) as core:
         require("com/niceplay/sdk/core/NpClient.class" in core.namelist(), "Missing Android core JAR")
+        order = "com/niceplay/sdk/core/NpOrder.class"
+        require(order in core.namelist() and b"adjustClientVersion" in core.read(order),
+                "Android core lacks the Adjust purchase version")
 
 
 def stage(directory: Path, dll: Path, ios: Path, maven: Path):
@@ -124,6 +133,9 @@ def stage(directory: Path, dll: Path, ios: Path, maven: Path):
     copy_file(UNITY / demo, directory / demo)
     prep_pods(ios / PODSPEC.name, directory / "Editor/NicePlayDependencies.xml")
     for variant, source in libs.items():
+        code = (source / SDK).read_bytes()
+        require(all(key in code for key in ADJUST_BRIDGE + (b"adjustClientVersion",)),
+                f"iOS {variant} lacks the Adjust contract")
         copy_file(source / SDK, directory / f"Native~/{variant}/libNicePlaySDK.a")
     for source, name in ((dll, f"Runtime/{DLL}"), (aar, "Plugins/Android/niceplay-sdk.aar"),
                          (jar, "Plugins/Android/niceplay-core.jar")):

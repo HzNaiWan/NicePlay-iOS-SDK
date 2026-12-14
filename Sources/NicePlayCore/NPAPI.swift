@@ -10,6 +10,21 @@ public final class NPAPI: @unchecked Sendable {
 
     public func initConfig() async throws -> NPInitConfig { NPInitConfig(raw: try object(await client.call("POST", "/init", body: [:]))) }
 
+    /// 只接受已绑定的登录会话。撤回消息不包含设备或归因字段。
+    public func reportAdjust(version: Int, consent: Bool, adid: String?, labels: [String: String],
+                             expectedToken: String) async throws {
+        guard version > 0 || (!consent && version == 0) else { throw NPError(NPErrorCode.badResponse, "Invalid attribution version") }
+        var body: [String: Any] = ["consent": consent, "version": version]
+        if consent {
+            guard let adid, NPAdjustPolicy.validAdid(adid) else {
+                throw NPError(NPErrorCode.badResponse, "Invalid attribution identifier")
+            }
+            body["adid"] = adid.lowercased()
+            for (key, value) in NPAdjustPolicy.labels(labels) { body[key] = value }
+        }
+        try await client.call("POST", "/analytics/adjust", body: body, requireLogin: true, expectedToken: expectedToken)
+    }
+
     // MARK: 账号
     public func loginGuest(guestId: String) async throws -> NPUser { NPUser(json: try object(await client.call("POST", "/login/guest", body: ["guestId": guestId]))) }
 

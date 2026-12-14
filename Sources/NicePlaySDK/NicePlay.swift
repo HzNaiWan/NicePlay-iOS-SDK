@@ -98,7 +98,7 @@ public enum NicePlay {
         let agreement = NPAgreement(store: store)
         self.agreement = agreement
         roles = NPRoleTracker(api: api, store: store)
-        analytics = NPAnalytics(options: options)
+        analytics = NPAnalytics(options: options, api: api, store: store)
         privacy = NPPrivacy(agreement: agreement, debug: options.debug) { options.region.isEmpty ? NPDevice.country : options.region }
         privacy.onConsentChanged = { applyPermissions(resetAds: true) }
         analytics.onConsentChanged = { applyPermissions() }
@@ -112,8 +112,8 @@ public enum NicePlay {
                         let code = initConfig.ads.removeAdsProductCode
                         if !code.isEmpty { ads.onAdsRemovedChanged(owned.contains(code)) }
                     },
-                    onPaid: { order, product in
-                        analytics.trackPurchase(order, product)
+                    onPaid: { order, _ in
+                        analytics.trackPurchase(order)
                         analytics.builtin(NPEvents.purchaseSuccess, ["product": order.productCode, "channel": order.payChannel, "order_id": order.orderId])
                     },
                     onEvent: { name, params in analytics.builtin(name, params) },
@@ -152,6 +152,7 @@ public enum NicePlay {
     @discardableResult
     public static func application(_ application: UIApplication? = nil, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         guard initialized, privacy.started else { return false }
+        if url.scheme?.lowercased() == "https", analytics.handleDeepLink(url.absoluteString) { return true }
         return NPAuthProviders.open(url, application: application ?? UIApplication.shared, options: options)
     }
 
@@ -224,6 +225,7 @@ public enum NicePlay {
     }
 
     private static func applyConfig(_ fresh: NPInitConfig) {
+        analytics.runtime.configure(fresh.raw)
         initConfig = fresh
         adPolicy.config = fresh.ads
         privacy.config = fresh.privacy
@@ -517,6 +519,7 @@ public enum NicePlay {
             await roles.clear()
         }
         if !user.userId.isEmpty { lastUserId = user.userId }
+        analytics.runtime.changeSession(user: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
         analytics.setUserId(user.userId.isEmpty ? nil : user.userId)
         if !user.offline {
             pay.onSessionReady()
@@ -552,6 +555,7 @@ public enum NicePlay {
         lastUserId = ""
         resumeAutomaticLogin = false
         Task { await roles.clear() }
+        analytics.runtime.changeSession(user: nil, token: nil)
         analytics.setUserId(nil)
         pay.onLogout()
         if privacy.started { NPAuthProviders.signOutProviders() }

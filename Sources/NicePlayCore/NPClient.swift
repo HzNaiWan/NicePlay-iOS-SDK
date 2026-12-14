@@ -79,8 +79,11 @@ public final class NPClient: @unchecked Sendable {
     /// - Parameter path: 接口前缀之后的部分，如 `/init`、`/pay/order/status?orderId=1`
     /// - Returns: 响应里的 data：字典、数组、字符串、数字、布尔，或 nil
     @discardableResult
-    public func call(_ method: String, _ path: String, body: [String: Any]? = nil, requireLogin: Bool = false) async throws -> Any? {
+    public func call(_ method: String, _ path: String, body: [String: Any]? = nil, requireLogin: Bool = false, expectedToken: String? = nil) async throws -> Any? {
         let currentToken = path == "/init" ? nil : token
+        if let expectedToken, currentToken != expectedToken || expectedToken.isEmpty || Task.isCancelled {
+            throw NPError(NPErrorCode.notLoggedIn, "Session changed")
+        }
         if requireLogin && (currentToken ?? "").isEmpty {
             throw NPError(NPErrorCode.notLoggedIn, "Not logged in")
         }
@@ -88,6 +91,9 @@ public final class NPClient: @unchecked Sendable {
         var outcome = await send(method, path, body, currentToken)
         if case .failure(let error) = outcome.result, error.code == NPErrorCode.serverTimestamp, outcome.serverTime > 0 {
             // 设备时间不准时服务器返回 2003，响应里带着服务器时间，校正后重试一次。
+            if expectedToken != nil && (currentToken != token || Task.isCancelled) {
+                throw NPError(NPErrorCode.notLoggedIn, "Session changed")
+            }
             timeOffsetMillis = outcome.serverTime - clock()
             outcome = await send(method, path, body, currentToken)
         }
@@ -96,7 +102,7 @@ public final class NPClient: @unchecked Sendable {
             logger?("API \(name) ok")
             return data
         case .failure(let error):
-            logger?("API \(name) failed: \(error.code) \(error.message)")
+            if expectedToken == nil { logger?("API \(name) failed: \(error.code) \(error.message)") }
             throw error
         }
     }

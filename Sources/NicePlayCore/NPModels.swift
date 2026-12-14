@@ -421,6 +421,10 @@ public struct NPOrder {
     /// 为 true 时由游戏客户端把道具发给玩家，发完调用 confirm
     public let needClientDeliver: Bool
     public let sandbox: Bool
+    let isExplicitSandbox: Bool?
+    let adjustClientVersion: Int?
+    public let paidAmount: Double?
+    public let paidCurrency: String
     public let cpOrderId: String
     public let extra: String
 
@@ -435,7 +439,11 @@ public struct NPOrder {
         deliveryMode = json.int("deliveryMode")
         deliveryStatus = json.int("deliveryStatus")
         needClientDeliver = json.bool("needClientDeliver")
-        sandbox = json.bool("sandbox")
+        isExplicitSandbox = NPAdjustPolicy.boolean(json["sandbox"])
+        adjustClientVersion = NPAdjustPolicy.positiveVersion(json["adjustClientVersion"])
+        sandbox = isExplicitSandbox ?? false
+        paidAmount = NPAdjustPolicy.amount(json["paidAmount"])
+        paidCurrency = json["paidCurrency"] as? String ?? ""
         cpOrderId = json.str("cpOrderId")
         extra = json.str("extra")
     }

@@ -104,7 +104,8 @@ class ContractTests(unittest.TestCase):
         managed = b.text(b.UNITY / "Runtime/NicePlaySDK.cs")
         android = b.text(b.ROOT / "niceplay-android/niceplay-sdk/src/main/kotlin/com/niceplay/sdk/bridge/NicePlayBridge.kt")
         for source in (swift, managed, android):
-            for key in ("analytics.setConsent", "firebase", "adjust"):
+            for key in ("analytics.setConsent", "firebase", "adjust", "analytics.adid", "analytics.attribution",
+                        "analytics.lastDeepLink", "analytics.handleDeepLink", "analytics.attributionChanged", "analytics.deepLink"):
                 self.assertIn(f'"{key}"', source)
         for source in (swift, android, b.text(b.UNITY / "Runtime/NicePlayModels.cs"), b.text(b.UNITY / "Runtime/NicePlaySettings.cs")):
             self.assertIn("legacyStorageBaseUrl", source)
@@ -137,7 +138,7 @@ class DistributionTests(unittest.TestCase):
                 lib["SupportedPlatformVariant"] = "simulator"
             self.libraries.append(lib)
             framework = self.xc / key / lib["LibraryPath"]
-            b.write(framework / b.SDK, key)
+            b.write(framework / b.SDK, key + " adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE).decode())
             b.write(framework / "Modules/NicePlaySDK.swiftmodule/arm64.swiftinterface", "// binary interface")
         (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries}))
         b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
@@ -147,9 +148,11 @@ class DistributionTests(unittest.TestCase):
         self.aar.parent.mkdir(parents=True)
         with zipfile.ZipFile(jar, "w") as f:
             f.writestr("com/niceplay/sdk/core/NpClient.class", b"")
+            f.writestr("com/niceplay/sdk/core/NpOrder.class", b"adjustClientVersion")
         classes = BytesIO()
         with zipfile.ZipFile(classes, "w") as f:
-            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"analytics.setConsent legacyStorageBaseUrl")
+            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"analytics.setConsent legacyStorageBaseUrl analytics.adid")
+            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge$1.class", b" ".join(u.ADJUST_BRIDGE))
         with zipfile.ZipFile(self.aar, "w") as f:
             f.writestr("classes.jar", classes.getvalue())
 
@@ -208,4 +211,11 @@ class DistributionTests(unittest.TestCase):
         with zipfile.ZipFile(self.aar, "w") as f:
             f.writestr("classes.jar", buf.getvalue())
         with self.assertRaisesRegex(ValueError, "consent or migration"):
+            self.stage()
+
+    def test_pre_adjust_binary_rejected(self):
+        framework = self.xc / "ios-arm64/NicePlaySDK.framework"
+        b.write(framework / b.SDK, "analytics.setConsent legacyStorageBaseUrl")
+        b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
+        with self.assertRaisesRegex(ValueError, "lacks the Adjust contract"):
             self.stage()

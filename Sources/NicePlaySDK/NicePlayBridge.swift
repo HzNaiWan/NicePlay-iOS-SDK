@@ -30,7 +30,9 @@ public enum NicePlayBridge {
         let json = parse(optionsJson)
         var options = NicePlayOptions(baseURL: json["baseUrl"] as? String ?? "", appId: text(json["appId"]), appKey: json["appKey"] as? String ?? "")
         options.adjustAppToken = json["adjustAppToken"] as? String ?? ""
-        options.adjustSandbox = json["adjustSandbox"] as? Bool ?? false
+        options.adjustSandbox = NPAdjustPolicy.boolean(json["adjustSandbox"]) ?? false
+        options.adjustAttributionEnabled = NPAdjustPolicy.boolean(json["adjustAttributionEnabled"]) ?? false
+        options.adjustDeepLinkHosts = json["adjustDeepLinkHosts"] as? [String] ?? []
         options.adjustPurchaseEventToken = json["adjustPurchaseEventToken"] as? String ?? ""
         options.googleClientID = json["googleClientId"] as? String ?? ""
         options.autoGuestLogin = json["autoGuestLogin"] as? Bool ?? true
@@ -46,6 +48,8 @@ public enum NicePlayBridge {
         NicePlay.onLogout = { onEvent?("logout", "{}") }
         NicePlay.onBindingsChanged = { user in onEvent?("bindingsChanged", string(userJSON(user))) }
         NicePlay.analytics.onEvent = { name, params in onEvent?("analytics", string(["name": name, "params": params])) }
+        NicePlay.analytics.onAttributionChanged = { data in onEvent?("analytics.attributionChanged", string(data)) }
+        NicePlay.analytics.onDeepLink = { url, deferred in onEvent?("analytics.deepLink", string(["url": url, "deferred": deferred])) }
         NicePlay.ads.onAdEvent = { event in onEvent?("ad", string(["format": event.format, "event": event.event, "placement": event.placement])) }
         // Unity 收到“用地址打开应用”时会发这个通知，第三方登录跳回游戏靠它
         if urlObserver == nil {
@@ -61,6 +65,9 @@ public enum NicePlayBridge {
         guard active else { return "{}" }
         let args = parse(argsJson)
         switch method {
+        case "analytics.attribution": return string(NicePlay.analytics.attribution)
+        case "analytics.adid": return string(["value": NicePlay.analytics.adid ?? ""])
+        case "analytics.lastDeepLink": return string(["url": NicePlay.analytics.lastDeepLink ?? ""])
         case "currentUser": return NicePlay.currentUser.map { string(userJSON($0)) } ?? "{}"
         case "guestId": return string(["value": NicePlay.guestId])
         case "initConfig": return string(configJSON(NicePlay.initConfig))
@@ -180,6 +187,8 @@ public enum NicePlayBridge {
         case "privacy.openTerms": return ["value": NicePlay.privacy.openTerms()]
         case "privacy.openSupport": return ["value": NicePlay.privacy.openSupport()]
 
+        case "analytics.handleDeepLink":
+            return ["accepted": NicePlay.analytics.handleDeepLink(try required("url"))]
         case "analytics.setConsent":
             func granted(_ value: Any?) -> Bool {
                 guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
@@ -216,6 +225,7 @@ public enum NicePlayBridge {
     private static func orderJSON(_ order: NPOrder) -> [String: Any] {
         ["orderId": order.orderId, "productCode": order.productCode, "productType": order.productType, "payChannel": order.payChannel,
          "status": order.status, "deliveryMode": order.deliveryMode, "deliveryStatus": order.deliveryStatus,
+         "paidAmount": order.paidAmount.map { String($0) } ?? "", "paidCurrency": order.paidCurrency,
          "needClientDeliver": order.needClientDeliver, "sandbox": order.sandbox, "cpOrderId": order.cpOrderId, "extra": order.extra]
     }
 
