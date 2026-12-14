@@ -110,6 +110,15 @@ def check_android(aar: Path, jar: Path):
                              if n.startswith(bridge[:-6] + "$") and n.endswith(".class"))
             require(all(key in code for key in ADJUST_BRIDGE + (b"analytics.adid",)),
                     "Android bridge lacks the Adjust contract")
+        # Older builds use the same SDK version but leave Google's pre-Application initializer active.
+        require("AndroidManifest.xml" in bundle.namelist(), "Android manifest missing from AAR")
+        app = ET.fromstring(bundle.read("AndroidManifest.xml"))
+        ns = "{http://schemas.android.com/apk/res/android}"
+        providers = [node for node in app.findall("./application/provider")
+                     if node.get(ns + "name") == "com.google.android.gms.ads.MobileAdsInitProvider"]
+        require(len(providers) == 1 and providers[0].get(ns + "enabled") == "false"
+                and providers[0].get(ns + "authorities") == "${applicationId}.mobileadsinitprovider",
+                "Android AAR must disable the AdMob startup provider")
     with zipfile.ZipFile(jar) as core:
         require("com/niceplay/sdk/core/NpClient.class" in core.namelist(), "Missing Android core JAR")
         order = "com/niceplay/sdk/core/NpOrder.class"

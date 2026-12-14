@@ -20,7 +20,7 @@ xcodegen generate
 open NicePlayDemo.xcodeproj
 ```
 
-本版使用 Xcode 27.1 运行 64 项离线核心测试，通过 SwiftPM 与 CocoaPods 的独立示例工程 Release 编译和链接。覆盖 iOS arm64 与模拟器 arm64、x86_64。CocoaPods 验证使用本地真实三方依赖，其中 Meta 18.1.1 用上游源码构建。其他依赖包括 Google Mobile Ads 13.13.0、UMP 3.1.0、Google Sign-In 8.0.0、TikTok 2.5.0、Adjust 5.8.2。实际解析版本可能随依赖更新而变化，应保留游戏自己的锁文件。
+AdMob 应用 ID 可选的修订包使用 Xcode 27.1 通过 65 项离线核心测试及 iOS、模拟器 arm64 核心模块编译。此前的 0.3.4 版本通过 SwiftPM 与 CocoaPods 独立示例工程 Release 编译和链接，覆盖 iOS arm64 与模拟器 arm64、x86_64。此前验证使用 Meta 18.1.1、Google Mobile Ads 13.13.0、UMP 3.1.0、Google Sign-In 8.0.0、TikTok 2.5.0、Adjust 5.8.2。修订包仍需在完整宿主中复测。实际解析版本可能随依赖更新而变化，应保留游戏自己的锁文件。
 
 以上没有验证游戏的生产配置、签名、第三方账号回跳、商店付款、真机广告和 Adjust 报表。请在发布前使用游戏自己的测试配置复测。
 
@@ -58,7 +58,7 @@ Info.plist 和工程能力（完整示例见 `Demo/project.yml`）：
 | Google 登录 | URL Scheme：iOS 客户端 ID 倒过来写（`com.googleusercontent.apps.xxx`） |
 | Facebook 登录 | `FacebookAppID`、`FacebookClientToken`、`FacebookDisplayName`；URL Scheme `fb` + 应用编号；`LSApplicationQueriesSchemes` 里加 `fbapi` |
 | TikTok 登录 | `TikTokClientKey`；URL Scheme 填客户端 Key；`LSApplicationQueriesSchemes` 里加 `tiktokopensdk`、`snssdk1180`、`snssdk1233`；后台 TikTok 渠道的回调地址要是配置了通用链接的 https 地址 |
-| 广告 | `GADApplicationIdentifier`（AdMob 应用 ID）；`SKAdNetworkItems`（Google 文档给的列表） |
+| 广告与 UMP | 将布尔项 `GADDelayAppMeasurementInit` 设为 `YES`，延迟自动测量。使用广告或 UMP 时再填 `GADApplicationIdentifier`，投放广告时按需设置 `SKAdNetworkItems` |
 | “允许跟踪”询问 | `NSUserTrackingUsageDescription`（给玩家看的用途说明） |
 | 崩溃收集 | 游戏工程自己集成 Firebase Crashlytics，仅在用户授权且满足启动和系统条件时转发 |
 
@@ -126,6 +126,10 @@ let order = try await NicePlay.pay.purchase(NPPurchaseRequest(productCode: "coin
 - iOS 上没有 MyCard。
 
 ### 5. 广告
+
+**AdMob 应用 ID 可选。** 不接入广告或 UMP 时可以省略 `GADApplicationIdentifier`。应用 ID 应为 `ca-app-pub-` 加 16 位数字、`~` 和 10 位数字。请勿填入含 `/` 的广告单元 ID、未展开的变量或示例 ID。原生 SDK 只检查宿主 Info.plist 中的值，后台下发不能替代。应用 ID 缺失、空白或格式无效时不会启动 Mobile Ads 或请求 UMP，`NicePlay.privacy.canRequestAds` 和广告就绪状态保持为 false，登录和支付仍可使用。保留三方编译依赖，避免宿主其他插件提前启动广告。
+
+后台要求 UMP 时，缺少应用 ID、当次更新失败或未获许可均会关闭广告、Firebase 和 Adjust。请按实际隐私要求配置 UMP。未要求 UMP 时，Firebase 与 Adjust 仍需各自授权并通过 ATT。测试时分别用无 ID、空白 ID、有效测试 ID 冷启动，核对未授权与撤回后的状态，检查只有测试 ID 和授权条件均满足时才请求测试广告。
 
 ```swift
 NicePlay.ads.setPassedLevel(level)      // 每过一关调一次，用于新手关卡保护

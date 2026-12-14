@@ -28,18 +28,18 @@ public final class NPPrivacy {
         self.region = region
     }
 
-    /// 启动和协议流程成功后，如启用 UMP，还需要本轮更新成功且 UMP 允许请求。
+    /// 广告需要包内有效的 AdMob 应用 ID。启用 UMP 时还需要本轮更新成功且允许请求。
     public var canRequestAds: Bool { policy(firebase: false, adjust: false).canRequestAds }
 
     func policy(firebase: Bool, adjust: Bool) -> NPStartupPolicy {
         NPStartupPolicy(started: started, agreementAccepted: isAgreementAccepted, umpRequired: config.consentEnabled,
-                        umpUpdated: umpUpdated, umpCanRequestAds: umpUpdated && ConsentInformation.shared.canRequestAds,
+                        umpUpdated: umpUpdated, umpCanRequestAds: NPStartupPolicy.hasAdMobAppID && umpUpdated && ConsentInformation.shared.canRequestAds,
                         trackingAuthorized: isTrackingAuthorized, firebaseConsent: firebase, adjustConsent: adjust)
     }
 
     /// 玩家所在地区是否要求提供“隐私设置”入口（欧盟、英国等）。为 true 时游戏的设置界面必须有一个按钮调用 `showPrivacyOptions`。
     public var isPrivacyOptionsRequired: Bool {
-        config.consentEnabled && ConsentInformation.shared.privacyOptionsRequirementStatus == .required
+        NPStartupPolicy.hasAdMobAppID && config.consentEnabled && ConsentInformation.shared.privacyOptionsRequirementStatus == .required
     }
 
     /// 玩家是否已同意当前版本的隐私政策和用户协议。后台没要求时始终为 true。
@@ -91,7 +91,7 @@ public final class NPPrivacy {
 
     /// 走 Google 的数据使用同意流程：需要时弹出同意表单，不需要时直接结束。任何失败都不阻塞游戏。
     public func requestConsent(from presenter: UIViewController? = nil) async {
-        guard config.consentEnabled, isAgreementAccepted else { return }
+        guard NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
         consentGeneration += 1
         let generation = consentGeneration
         umpUpdated = false
@@ -145,15 +145,17 @@ public final class NPPrivacy {
 
     /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
     public func showPrivacyOptions(from presenter: UIViewController? = nil) async {
-        guard config.consentEnabled, isAgreementAccepted else { return }
+        guard NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
         consentGeneration += 1
         let generation = consentGeneration
+        // 重新打开表单不能代替本轮 UMP 更新。保留用户撤回入口，失败或尚未更新时仍禁止请求。
+        let previouslyUpdated = umpUpdated
         umpUpdated = false
         onConsentChanged?()
         do {
             try await ConsentForm.presentPrivacyOptionsForm(from: NPDialogs.top(from: presenter))
             guard generation == consentGeneration else { return }
-            umpUpdated = true
+            umpUpdated = previouslyUpdated
         } catch {
             NPLog.d("Privacy options: \(error.localizedDescription)")
         }

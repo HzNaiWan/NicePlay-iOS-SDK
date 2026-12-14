@@ -49,10 +49,26 @@ public struct NPStartupPolicy {
     public let adjust: Bool
     public let forwardTCF: Bool
 
+    /// 仅信任安装包内的应用 ID。广告单元 ID、后端配置和未展开的构建变量均不可用于启动 Google SDK。
+    public static let hasAdMobAppID = validAdMobAppID(Bundle.main.object(forInfoDictionaryKey: "GADApplicationIdentifier"))
+
+    static func validAdMobAppID(_ value: Any?) -> Bool {
+        guard let id = value as? String else { return false }
+        return id.range(of: #"\Aca-app-pub-[0-9]{16}~[0-9]{10}\z"#, options: .regularExpression) != nil
+    }
+
     public init(started: Bool, agreementAccepted: Bool, umpRequired: Bool, umpUpdated: Bool,
                 umpCanRequestAds: Bool, trackingAuthorized: Bool, firebaseConsent: Bool, adjustConsent: Bool) {
-        let ready = started && agreementAccepted && (!umpRequired || (umpUpdated && umpCanRequestAds))
-        canRequestAds = ready
+        self.init(started: started, agreementAccepted: agreementAccepted, umpRequired: umpRequired,
+                  umpUpdated: umpUpdated, umpCanRequestAds: umpCanRequestAds, trackingAuthorized: trackingAuthorized,
+                  firebaseConsent: firebaseConsent, adjustConsent: adjustConsent, hasAdMobAppID: Self.hasAdMobAppID)
+    }
+
+    init(started: Bool, agreementAccepted: Bool, umpRequired: Bool, umpUpdated: Bool,
+         umpCanRequestAds: Bool, trackingAuthorized: Bool, firebaseConsent: Bool, adjustConsent: Bool, hasAdMobAppID: Bool) {
+        // 没有 App ID 时无法取得本次 UMP 结果。即使存在历史许可，也不能作为当前授权。
+        let ready = started && agreementAccepted && (!umpRequired || (hasAdMobAppID && umpUpdated && umpCanRequestAds))
+        canRequestAds = hasAdMobAppID && ready
         firebase = ready && trackingAuthorized && firebaseConsent
         adjust = ready && trackingAuthorized && adjustConsent
         forwardTCF = ready && trackingAuthorized && adjustConsent && umpRequired && umpUpdated

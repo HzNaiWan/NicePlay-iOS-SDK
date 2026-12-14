@@ -215,7 +215,7 @@ public enum NicePlayBridge {
 
     private static func configJSON(_ config: NPInitConfig) -> [String: Any] {
         ["appId": config.appId, "gameName": config.gameName, "loginChannels": config.loginChannels.map { $0.channel },
-         "adsEnabled": config.ads.enabled, "removeAdsProductCode": config.ads.removeAdsProductCode,
+         "adsEnabled": config.ads.enabled && NPStartupPolicy.hasAdMobAppID, "removeAdsProductCode": config.ads.removeAdsProductCode,
          "privacyPolicyUrl": config.privacy.privacyPolicyUrl, "termsUrl": config.privacy.termsUrl,
          "supportUrl": config.privacy.supportUrl, "supportEmail": config.privacy.supportEmail,
          "deleteAccountEnabled": config.privacy.deleteAccountEnabled, "agreementVersion": config.privacy.agreementVersion,

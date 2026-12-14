@@ -6,7 +6,7 @@ import GoogleMobileAds
 /// 什么时候能出广告由后台配置决定（新手保护、间隔、每日上限、去广告），SDK 在本地判断。
 /// 游戏只需要在合适的时机调用 show，并在玩家每通过一关后调用 `setPassedLevel`。
 ///
-/// AdMob 的应用 ID 要写在游戏的 Info.plist 里（GADApplicationIdentifier），这是 Google 的要求，SDK 没法代填。
+/// 需要广告时在游戏的 Info.plist 填写 GADApplicationIdentifier。未配置时不启动 Google Mobile Ads。
 @MainActor
 public final class NPAds: NSObject {
     private let api: NPAPI
@@ -56,14 +56,8 @@ public final class NPAds: NSObject {
 
     /// 记下首次启动时间（新手保护按它计时），并在允许时初始化广告 SDK。由 SDK 在同意流程结束后调用。
     func start() {
-        guard !started, config.enabled else { return }
+        guard !started, config.enabled, NPStartupPolicy.hasAdMobAppID else { return }
         policy.installTime()
-        guard Bundle.main.object(forInfoDictionaryKey: "GADApplicationIdentifier") != nil else {
-            // 缺这一项时 Google 的 SDK 会直接让应用崩溃，这里拦下来
-            NPLog.w("GADApplicationIdentifier is missing in Info.plist, ads are disabled")
-            errors.add(type: NPErrorReporter.LogType.ad, code: "NO_APP_ID", message: "GADApplicationIdentifier is missing in Info.plist")
-            return
-        }
         started = true
         MobileAds.shared.requestConfiguration.testDeviceIdentifiers = config.testDeviceIds
         if mobileAdsReady { preload(); return }

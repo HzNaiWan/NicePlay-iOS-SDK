@@ -44,15 +44,25 @@ final class StartupPolicyTests: XCTestCase {
         }
     }
 
+    func testAdMobAppIDRequiresLocalApplicationIdentifier() {
+        let id = "ca-app-pub-3940256099942544~1458002511"
+        XCTAssertTrue(NPStartupPolicy.validAdMobAppID(id))
+        let invalid: [Any?] = [nil, "", "  \t\n ", 123, ["id": id], "$(ADMOB_APP_ID)", " " + id, id + "\n",
+                               id + "1", id.replacingOccurrences(of: "~", with: "/"), "ca-app-pub-123~456"]
+        for value in invalid {
+            XCTAssertFalse(NPStartupPolicy.validAdMobAppID(value))
+        }
+    }
+
     func testConsentCombinationsAndRevocation() {
-        // 启动、协议、UMP 开关/有效更新/广告许可、ATT、两个独立授权，共 256 种组合。
-        for mask in 0..<256 {
+        // 同时覆盖无广告应用、UMP 必需但无法更新，以及不要求 UMP 时的独立统计授权。
+        for mask in 0..<512 {
             func has(_ bit: Int) -> Bool { (mask & (1 << bit)) != 0 }
             let decision = NPStartupPolicy(started: has(0), agreementAccepted: has(1), umpRequired: has(2),
                                           umpUpdated: has(3), umpCanRequestAds: has(4), trackingAuthorized: has(5),
-                                          firebaseConsent: has(6), adjustConsent: has(7))
-            let allowed = has(0) && has(1) && (!has(2) || (has(3) && has(4)))
-            XCTAssertEqual(decision.canRequestAds, allowed, "mask \(mask)")
+                                          firebaseConsent: has(6), adjustConsent: has(7), hasAdMobAppID: has(8))
+            let allowed = has(0) && has(1) && (!has(2) || (has(8) && has(3) && has(4)))
+            XCTAssertEqual(decision.canRequestAds, has(8) && allowed, "mask \(mask)")
             XCTAssertEqual(decision.firebase, allowed && has(5) && has(6), "mask \(mask)")
             XCTAssertEqual(decision.adjust, allowed && has(5) && has(7), "mask \(mask)")
             XCTAssertEqual(decision.forwardTCF, decision.adjust && has(2), "mask \(mask)")

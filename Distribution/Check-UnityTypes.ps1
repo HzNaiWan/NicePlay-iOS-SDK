@@ -148,3 +148,66 @@ foreach ($platform in @("UNITY_ANDROID","UNITY_IOS")) {
   $settings = $define + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/NicePlaySettings.cs") -Raw)
   $checked = Build-NicePlayCheck "NicePlay.Check.$platform" ($files + @($stubs, $settings, ($define + $runtimeChecks))) $base
 }
+
+# Exercise the real export hook on a temporary Android manifest. No Gradle/Editor process is involved.
+$androidExportCheck = @'
+using System;
+using System.IO;
+using System.Xml;
+namespace UnityEngine { }
+namespace UnityEditor.Android {
+    public interface IPostGenerateGradleAndroidProject {
+        int callbackOrder { get; }
+        void OnPostGenerateGradleAndroidProject(string path);
+    }
+}
+namespace UnityEditor.Build {
+    public class BuildFailedException : Exception { public BuildFailedException(string message) : base(message) {} }
+}
+namespace NicePlay.Editor {
+    internal class NicePlaySettingsEditor {
+        public string admobAppIdAndroid, tiktokHostAndroid = "", tiktokPathAndroid = "";
+        internal static readonly NicePlaySettingsEditor instance = new NicePlaySettingsEditor();
+        public static NicePlaySettingsEditor Find() { return instance; }
+    }
+}
+namespace NicePlay {
+    public class Check {
+        public static void Run() {
+            const string ns = "http://schemas.android.com/apk/res/android";
+            const string key = "com.google.android.gms.ads.APPLICATION_ID";
+            const string id = "ca-app-pub-3940256099942544~3347511713";
+            var root = Path.Combine(Path.GetTempPath(), "niceplay-export-" + Guid.NewGuid().ToString("N"));
+            var dir = Directory.CreateDirectory(Path.Combine(root, "src", "main"));
+            var xml = Path.Combine(dir.FullName, "AndroidManifest.xml");
+            try {
+                File.WriteAllText(xml, "<manifest xmlns:android=\"" + ns + "\"><application/></manifest>");
+                var hook = new Editor.NicePlayAndroidPostProcess();
+                foreach (var value in new[] { null, "", " \t", " " + id + " ", id, null, "\n" }) {
+                    var original = File.ReadAllText(xml);
+                    Editor.NicePlaySettingsEditor.instance.admobAppIdAndroid = value;
+                    hook.OnPostGenerateGradleAndroidProject(root);
+                    if (string.IsNullOrWhiteSpace(value)) {
+                        if (original != File.ReadAllText(xml)) throw new Exception("Empty AdMob setting changed the manifest");
+                        continue;
+                    }
+                    var parsed = new XmlDocument();
+                    parsed.Load(xml);
+                    var entries = parsed.SelectNodes("/manifest/application/meta-data");
+                    var entry = entries[0] as XmlElement;
+                    if (entries.Count != 1 || entry.GetAttribute("name", ns) != key || entry.GetAttribute("value", ns) != id)
+                        throw new Exception("Expected one trimmed AdMob app ID");
+                }
+            } finally {
+                File.Delete(xml);
+                Directory.Delete(dir.FullName);
+                Directory.Delete(Path.Combine(root, "src"));
+                Directory.Delete(root);
+            }
+        }
+    }
+}
+'@
+$androidHook = '#define UNITY_ANDROID' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root 'niceplay-unity/Editor/NicePlayAndroidPostProcess.cs') -Raw)
+$checked = Build-NicePlayCheck 'NicePlay.Check.ExportAndroid' @($androidHook, $androidExportCheck) $base
+Write-Host 'Optional AdMob Android manifest export ok'

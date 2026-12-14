@@ -115,6 +115,21 @@ class ContractTests(unittest.TestCase):
             self.assertIn(f"{key}: false", b.text(b.IOS / "Demo/project.yml"))
             self.assertIn(f'SetBoolean("{key}", false)', b.text(b.UNITY / "Editor/NicePlayIOSPostProcess.cs"))
 
+    def test_optional_admob_ios_export_and_startup(self):
+        editor = b.text(b.UNITY / "Editor/NicePlayIOSPostProcess.cs")
+        self.assertIn('root.SetBoolean("GADDelayAppMeasurementInit", true)', editor)
+        self.assertIn('!string.IsNullOrWhiteSpace(settings.admobAppIdIOS)', editor)
+        self.assertIn('GADDelayAppMeasurementInit: true', b.text(b.IOS / "Demo/project.yml"))
+        bridge = b.text(b.IOS / "Sources/NicePlaySDK/NicePlayBridge.swift")
+        self.assertIn('"adsEnabled": config.ads.enabled && NPStartupPolicy.hasAdMobAppID', bridge)
+        ads = b.text(b.IOS / "Sources/NicePlaySDK/NPAds.swift")
+        self.assertLess(ads.index('NPStartupPolicy.hasAdMobAppID'), ads.index('MobileAds.shared'))
+        privacy = b.text(b.IOS / "Sources/NicePlaySDK/NPPrivacy.swift")
+        for method in ("requestConsent", "showPrivacyOptions"):
+            body = privacy.split("public func " + method + "(", 1)[1].split("\n    }", 1)[0]
+            self.assertIn("guard NPStartupPolicy.hasAdMobAppID", body)
+        self.assertIn("umpUpdated = previouslyUpdated", body)
+
 
 class DistributionTests(unittest.TestCase):
     def setUp(self):
@@ -155,6 +170,10 @@ class DistributionTests(unittest.TestCase):
             f.writestr("com/niceplay/sdk/bridge/NicePlayBridge$1.class", b" ".join(u.ADJUST_BRIDGE))
         with zipfile.ZipFile(self.aar, "w") as f:
             f.writestr("classes.jar", classes.getvalue())
+            f.writestr("AndroidManifest.xml", '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application><provider android:name="com.google.android.gms.ads.MobileAdsInitProvider"
+                android:enabled="false" android:authorities="${applicationId}.mobileadsinitprovider"/>
+                </application></manifest>''')
 
     def stage(self):
         u.stage(self.output, self.dll, self.ios, self.maven)
@@ -175,6 +194,18 @@ class DistributionTests(unittest.TestCase):
             pods = ET.fromstring(f.extractfile("package/Editor/NicePlayDependencies.xml").read())
             self.assertEqual({"1.2.3"}, {n.attrib["version"] for n in pods.findall("./iosPods/iosPod")})
             self.assertTrue(all(n.startswith("package/") for n in names))
+
+    def test_android_aar_must_block_auto_start_without_admob_id(self):
+        with zipfile.ZipFile(self.aar) as archive:
+            classes = archive.read("classes.jar")
+            manifest = archive.read("AndroidManifest.xml")
+        for invalid in (b"<manifest><application/></manifest>", manifest.replace(b"false", b"true"),
+                        manifest.replace(b"mobileadsinitprovider", b"other")):
+            with zipfile.ZipFile(self.aar, "w") as archive:
+                archive.writestr("classes.jar", classes)
+                archive.writestr("AndroidManifest.xml", invalid)
+            with self.assertRaisesRegex(ValueError, "AdMob startup provider"):
+                u.check_android(self.aar, self.maven / f"niceplay-core/{b.VERSION}/niceplay-core-{b.VERSION}.jar")
 
     def test_missing_simulator(self):
         (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries[:1]}))
