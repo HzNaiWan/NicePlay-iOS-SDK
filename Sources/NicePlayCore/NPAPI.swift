@@ -13,9 +13,17 @@ public final class NPAPI: @unchecked Sendable {
     /// 只接受已绑定的登录会话。撤回消息不包含设备或归因字段。
     public func reportAdjust(version: Int, consent: Bool, adid: String?, labels: [String: String],
                              expectedToken: String) async throws {
-        guard version > 0 || (!consent && version == 0) else { throw NPError(NPErrorCode.badResponse, "Invalid attribution version") }
-        var body: [String: Any] = ["consent": consent, "version": version]
-        if consent {
+        try await reportAdjust(version: version, consent: consent, adid: adid, labels: labels,
+                               expectedToken: expectedToken, trackingAuthorized: false)
+    }
+
+    public func reportAdjust(version: Int, consent: Bool, adid: String?, labels: [String: String],
+                             expectedToken: String, trackingAuthorized: Bool) async throws {
+        let permitted = consent && trackingAuthorized
+        guard version > 0 || (!permitted && version == 0) else { throw NPError(NPErrorCode.badResponse, "Invalid attribution version") }
+        var body: [String: Any] = ["consent": permitted, "version": version]
+        if permitted {
+            body["attAuthorized"] = true
             guard let adid, NPAdjustPolicy.validAdid(adid) else {
                 throw NPError(NPErrorCode.badResponse, "Invalid attribution identifier")
             }

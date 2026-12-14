@@ -48,11 +48,14 @@ final class DemoModel: ObservableObject {
     @Published var products: [NPProduct] = []
     @Published var allowFirebase = false { didSet { updateConsent() } }
     @Published var allowAdjust = false { didSet { updateConsent() } }
+    @Published var allowDiagnostics = false { didSet { updateConsent() } }
     private var resettingConsent = false
     private var level = 0
 
     private func updateConsent() {
-        if !resettingConsent { NicePlay.analytics?.setConsent(firebase: allowFirebase, adjust: allowAdjust) }
+        if !resettingConsent {
+            NicePlay.analytics?.setConsent(firebase: allowFirebase, adjust: allowAdjust, diagnostics: allowDiagnostics)
+        }
     }
 
     // SDK 已在边界上清除选择，刷新开关时不能把上一位玩家的另一项授权重新传入。
@@ -60,6 +63,7 @@ final class DemoModel: ObservableObject {
         resettingConsent = true
         allowFirebase = false
         allowAdjust = false
+        allowDiagnostics = false
         resettingConsent = false
     }
 
@@ -153,6 +157,10 @@ struct ContentView: View {
                     Group {
                         Toggle("Allow Firebase statistics", isOn: $model.allowFirebase).disabled(model.user?.offline != false)
                         Toggle("Allow Adjust attribution", isOn: $model.allowAdjust).disabled(model.user?.offline != false)
+                        Toggle("Allow crash diagnostics", isOn: $model.allowDiagnostics).disabled(model.user?.offline != false)
+                        Button("Request tracking for attribution") {
+                            Task { model.add("Tracking authorized: \(await NicePlay.privacy.requestTrackingAuthorization())") }
+                        }.disabled(!model.allowAdjust || model.user?.offline != false)
                         Button("Start + Login") { model.startAndLogin() }
                         Button("Choose login method") { model.run("showLogin") { "user=\(try await NicePlay.showLogin().userId)" } }
                         Button("Account center") { NicePlay.showAccountCenter() }

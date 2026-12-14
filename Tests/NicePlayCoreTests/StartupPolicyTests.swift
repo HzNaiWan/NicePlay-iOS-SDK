@@ -120,16 +120,81 @@ final class StartupPolicyTests: XCTestCase {
 
     func testConsentCombinationsAndRevocation() {
         // 同时覆盖无广告应用、UMP 必需但无法更新，以及不要求 UMP 时的独立统计授权。
-        for mask in 0..<512 {
+        for mask in 0..<1024 {
             func has(_ bit: Int) -> Bool { (mask & (1 << bit)) != 0 }
             let decision = NPStartupPolicy(started: has(0), agreementAccepted: has(1), umpRequired: has(2),
                                           umpUpdated: has(3), umpCanRequestAds: has(4), trackingAuthorized: has(5),
-                                          firebaseConsent: has(6), adjustConsent: has(7), hasAdMobAppID: has(8))
+                                          firebaseConsent: has(6), adjustConsent: has(7), hasAdMobAppID: has(8),
+                                          diagnosticsConsent: has(9))
             let allowed = has(0) && has(1) && (!has(2) || (has(8) && has(3) && has(4)))
             XCTAssertEqual(decision.canRequestAds, has(8) && allowed, "mask \(mask)")
-            XCTAssertEqual(decision.firebase, allowed && has(5) && has(6), "mask \(mask)")
+            XCTAssertEqual(decision.firebase, allowed && has(6), "mask \(mask)")
+            XCTAssertEqual(decision.diagnostics, allowed && has(9), "mask \(mask)")
+            XCTAssertEqual(decision.trackingPurposeAllowed, allowed && has(7), "mask \(mask)")
             XCTAssertEqual(decision.adjust, allowed && has(5) && has(7), "mask \(mask)")
             XCTAssertEqual(decision.forwardTCF, decision.adjust && has(2), "mask \(mask)")
+        }
+    }
+
+    func testTrackingPromptHasOneExplicitForegroundPath() {
+        for mask in 0..<256 {
+            func bit(_ i: Int) -> Bool { mask & (1 << i) != 0 }
+            let policy = NPStartupPolicy(started: bit(0), agreementAccepted: true, umpRequired: false, umpUpdated: false,
+                                         umpCanRequestAds: false, trackingAuthorized: false, firebaseConsent: true, adjustConsent: bit(1))
+            let allowed = policy.canPromptTracking(enabled: bit(2), configured: bit(3), foreground: bit(4), undecided: bit(5),
+                                                    busy: !bit(6), usage: bit(7) ? "Measure installs" : "  \n")
+            XCTAssertEqual(allowed, mask == 255)
+            XCTAssertFalse(policy.adjust)
+        }
+    }
+
+    func testDiagnosticsDoNotFollowLegacyAnalyticsConsentOrAnEarlierSession() {
+        var choice = NPAnalyticsConsent(cachedPlayer: "old")
+        choice.configure(agreementVersion: 2)
+        XCTAssertFalse(choice.diagnostics)
+        choice.set(firebase: false, adjust: false, diagnostics: true)
+        XCTAssertFalse(choice.matches(nil))
+        XCTAssertTrue(choice.matches("old"))
+        XCTAssertFalse(choice.selectPlayer("old"))
+        XCTAssertTrue(choice.diagnostics)
+        choice.set(firebase: true, adjust: true)
+        XCTAssertFalse(choice.diagnostics)
+        choice.set(firebase: true, adjust: true, diagnostics: true)
+        XCTAssertTrue(choice.selectPlayer("new"))
+        XCTAssertFalse(choice.firebase || choice.adjust || choice.diagnostics)
+        choice.set(firebase: true, adjust: true, diagnostics: true)
+        choice.configure(agreementVersion: 3)
+        XCTAssertFalse(choice.firebase || choice.adjust || choice.diagnostics)
+        choice.set(firebase: true, adjust: true, diagnostics: true)
+        XCTAssertTrue(choice.selectPlayer(nil))
+        XCTAssertFalse(choice.firebase || choice.adjust || choice.diagnostics)
+    }
+
+    func testFirebaseRejectsPartialDefaultsAndNeverInfersAdPermissions() {
+        var fields: [String: Any] = Dictionary(uniqueKeysWithValues: NPFirebasePolicy.disabledKeys.map { ($0, false) })
+        XCTAssertEqual(fields.count, 9)
+        XCTAssertTrue(NPFirebasePolicy.validDefaults(fields))
+        for key in NPFirebasePolicy.disabledKeys {
+            for bad: Any? in [nil, "false", true, 0, NSNull()] {
+                fields[key] = bad
+                XCTAssertFalse(NPFirebasePolicy.validDefaults(fields), key)
+            }
+            fields[key] = false
+        }
+        for allow in [false, true] {
+            XCTAssertEqual(NPFirebasePolicy.consent(allow), ["analytics_storage": allow ? "granted" : "denied",
+                            "ad_storage": "denied", "ad_user_data": "denied", "ad_personalization": "denied"])
+        }
+    }
+
+    func testFirebaseBasicEventsExcludeAdvertisingRevenueAndIdentifiers() {
+        let params = ["role_id": "player", "order_id": "sensitive", "network": "private", "value": "100", "level": "12"]
+        XCTAssertEqual(NPFirebasePolicy.basicParameters(NPEvents.levelUp, params), ["level": "12"])
+        XCTAssertEqual(NPFirebasePolicy.basicParameters(NPEvents.levelUp, ["level": "user@example.com"]), [:])
+        XCTAssertEqual(NPFirebasePolicy.basicParameters(NPEvents.purchaseSuccess, params), [:])
+        XCTAssertEqual(NPFirebasePolicy.basicParameters(NPEvents.login, params), [:])
+        for event in [NPEvents.adRewarded, NPEvents.adInterstitialShown, "unmapped"] {
+            XCTAssertNil(NPFirebasePolicy.basicParameters(event, params))
         }
     }
 

@@ -95,6 +95,8 @@ public final class NPClient: @unchecked Sendable {
                 throw NPError(NPErrorCode.notLoggedIn, "Session changed")
             }
             timeOffsetMillis = outcome.serverTime - clock()
+            // 携带 ADID 的请求不能由通用网络层原样重放。让归因层用当前授权重新构造请求。
+            if path == "/analytics/adjust", body?["adid"] != nil { throw error }
             outcome = await send(method, path, body, currentToken)
         }
         switch outcome.result {

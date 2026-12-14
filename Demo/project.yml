@@ -38,9 +38,16 @@ targets:
         GADDelayAppMeasurementInit: true
         FIREBASE_ANALYTICS_COLLECTION_ENABLED: false
         FirebaseCrashlyticsCollectionEnabled: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_STORAGE: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_USER_DATA: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS: false
+        GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED: false
+        FirebaseAutomaticScreenReportingEnabled: false
+        GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED: false
         FacebookAutoLogAppEventsEnabled: false
         FacebookAdvertiserIDCollectionEnabled: false
-        NSUserTrackingUsageDescription: This identifier will be used to deliver personalized ads to you.
+        NSUserTrackingUsageDescription: We use tracking to measure which ads led to installs and purchases.
         # Facebook：应用编号、客户端令牌
         FacebookAppID: "0000000000000000"
         FacebookClientToken: "00000000000000000000000000000000"

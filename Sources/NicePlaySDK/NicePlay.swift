@@ -64,6 +64,13 @@ public enum NicePlay {
     /// 设备上的游客标识。离线游客还没有玩家 ID 时，游戏可以用它作为本地存档的键。
     public static var guestId: String { initialized ? session.guestId : "" }
 
+    /// 宿主选择使用 Firebase 时，每次冷启动在 initialize 之后且默认 Firebase 应用配置前调用。
+    /// 缺少明确默认拒绝的 Info.plist 配置或第三方库时返回 false，不应继续配置 Firebase。
+    @discardableResult
+    public static func prepareFirebaseForStartup() -> Bool {
+        initialized && analytics.prepareFirebase()
+    }
+
     /// 同一游戏和服务重复初始化返回 true。无效配置或试图热切换游戏、服务会返回 false，切换需重启应用。
     @discardableResult
     public static func initialize(_ options: NicePlayOptions, application: UIApplication? = nil, launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -142,6 +149,7 @@ public enum NicePlay {
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
+                analytics.suspendFirebase()
                 ads.didEnterBackground()
                 guard started, privacy.started else { return }
                 // 向系统多要一点后台时间，把攒着的错误日志发出去
@@ -186,7 +194,7 @@ public enum NicePlay {
         started = false
         features.reset()
         qr.reset()
-        privacy.started = false
+        privacy.beginStartup()
         api.client.deviceId = ""
         applyPermissions(resetAds: true)
         var result: NPInitConfig?
@@ -226,8 +234,9 @@ public enum NicePlay {
     }
 
     private static func applyPermissions(resetAds: Bool = false) {
-        let policy = privacy.policy(firebase: analytics.firebaseConsent, adjust: analytics.adjustConsent)
-        analytics.apply(policy, userId: session.currentUser?.userId)
+        let policy = privacy.policy(firebase: analytics.firebaseConsent, adjust: analytics.adjustConsent,
+                                    diagnostics: analytics.diagnosticsConsent)
+        analytics.apply(policy, userId: session.currentUser?.offline == false ? session.currentUser?.userId : nil)
         let tracking = privacy.isTrackingAuthorized
         if resetAds || previousTrackingAuthorization != tracking || !policy.canRequestAds { ads.invalidateConsent() }
         previousTrackingAuthorization = tracking
@@ -543,7 +552,6 @@ public enum NicePlay {
         if !user.userId.isEmpty { lastUserId = user.userId }
         guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return }
         analytics.runtime.changeSession(user: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
-        analytics.setUserId(user.userId.isEmpty ? nil : user.userId)
         if !user.offline {
             pay.onSessionReady()
             syncConsent()
@@ -581,7 +589,6 @@ public enum NicePlay {
         resumeAutomaticLogin = false
         Task { await roles.clear() }
         analytics.selectPlayer(nil)
-        analytics.setUserId(nil)
         pay.onLogout()
         if privacy.started { NPAuthProviders.signOutProviders() }
         Task { await NPPassportController.close() }
@@ -710,6 +717,7 @@ public enum NicePlay {
     /// 崩溃由 Firebase Crashlytics 自动收集，不需要调这个。
     public static func reportError(code: String, message: String, detail: String? = nil) {
         guard initialized else { return }
+        analytics.recordNonFatal()
         errors.add(type: NPErrorReporter.LogType.other, code: code, message: message, detail: detail)
     }
 

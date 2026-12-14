@@ -96,6 +96,15 @@ final class NPAdjustRuntime {
         if !revoke && token != nil { refresh() }
     }
 
+    /// 协议更新或主动撤回可能发生在本轮启动尚未拿到设备会话时。先保留待撤回标记，
+    /// 由同一玩家下次有效会话补交。切号交给 changeSession，不能代替旧玩家发起撤回。
+    func rememberWithdrawal() {
+        guard let player, !player.isEmpty, session != nil, session == api.client.token else { return }
+        withdrawals.mark(player)
+        lastReport = nil
+        revoke = true
+    }
+
     private func reset() {
         retry?.cancel()
         retry = nil
@@ -122,6 +131,12 @@ final class NPAdjustRuntime {
     private var allowed: Bool {
         enabled && NicePlay.privacy.policy(firebase: false, adjust: NicePlay.analytics.adjustConsent).adjust
             && (session == nil || api.client.token == session)
+    }
+
+    /// 仅使用本次启动在线取得且可实际使用的配置，不因仅有缓存配置而请求 ATT。
+    var hasTrackingPurpose: Bool {
+        guard let config else { return false }
+        return startedToken == nil || startedToken == config.appToken
     }
 
     func apply(_ policy: NPStartupPolicy) {
@@ -233,10 +248,19 @@ final class NPAdjustRuntime {
                 }
             }
             guard self.session == token, self.player == player, self.queuedReport == item,
-                  self.api.client.token == token, !Task.isCancelled, !consent || self.allowed else { return }
+                  self.api.client.token == token, !Task.isCancelled else { return }
+            let authorized = consent && self.allowed && NicePlay.privacy.isTrackingAuthorized &&
+                NicePlay.analytics.adjustConsent && !self.revoke && !self.withdrawals.pending(player)
+            if consent && !authorized {
+                self.stop()
+                self.revoke = true
+                self.withdrawals.mark(player)
+                self.report(consent: false)
+                return
+            }
             do {
                 try await self.api.reportAdjust(version: item.version, consent: item.consent, adid: item.adid,
-                                                labels: item.fields, expectedToken: token)
+                                                labels: item.fields, expectedToken: token, trackingAuthorized: authorized)
                 guard self.reportGeneration == generation, self.session == token,
                       self.api.client.token == token, self.player == player else { return }
                 self.lastReport = item
@@ -314,13 +338,16 @@ final class NPAdjustRuntime {
     private func sendConsentToAdjust() {
         let defaults = UserDefaults.standard
         guard allowed, defaults.object(forKey: "IABTCF_gdprApplies") != nil else { return }
-        let applies = defaults.integer(forKey: "IABTCF_gdprApplies") == 1
+        guard let flag = defaults.object(forKey: "IABTCF_gdprApplies") as? NSNumber,
+              NPAdjustPolicy.boolean(flag) == nil, ["0", "1"].contains(flag.stringValue) else { return }
+        let applies = flag.intValue == 1
         let purposes = Array(defaults.string(forKey: "IABTCF_PurposeConsents") ?? "")
         func granted(_ list: Int...) -> Bool { list.allSatisfy { $0 <= purposes.count && purposes[$0 - 1] == "1" } }
         guard let sharing = ADJThirdPartySharing(isEnabled: nil) else { return }
         sharing.addGranularOption("google_dma", key: "eea", value: applies ? "1" : "0")
-        sharing.addGranularOption("google_dma", key: "ad_personalization", value: (!applies || granted(3, 4)) ? "1" : "0")
-        sharing.addGranularOption("google_dma", key: "ad_user_data", value: (!applies || granted(1, 7)) ? "1" : "0")
+        // 地区不适用并不等于玩家授予了广告用途。没有当前同意记录时绝不推断为已授权。
+        sharing.addGranularOption("google_dma", key: "ad_personalization", value: (applies && granted(3, 4)) ? "1" : "0")
+        sharing.addGranularOption("google_dma", key: "ad_user_data", value: (applies && granted(1, 7)) ? "1" : "0")
         Adjust.trackThirdPartySharing(sharing)
     }
 }

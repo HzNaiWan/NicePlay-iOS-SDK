@@ -1,7 +1,7 @@
 import UIKit
 
 /// 给游戏引擎（Unity、Cocos 等）用的桥接层：所有功能通过“方法名 + JSON 参数”调用，结果以 JSON 字符串回传。
-/// 方法名和数据格式与 Android 的 `NicePlayBridge` 完全相同（见 docs/engine-bridge.md），引擎侧的代码两端共用。
+/// 通用方法与 Android 的 `NicePlayBridge` 共用协议。ATT 和 Firebase 宿主配置由 iOS 适配器单独调用。
 ///
 /// 对引擎暴露的是文件末尾的几个 C 函数。原生 iOS 游戏请直接用 `NicePlay`，不要用这个类。
 @MainActor
@@ -171,6 +171,8 @@ public enum NicePlayBridge {
         case "privacy.requestConsent":
             await NicePlay.privacy.requestConsent()
             return ["value": NicePlay.privacy.canRequestAds]
+        case "privacy.requestTrackingAuthorization":
+            return ["value": await NicePlay.privacy.requestTrackingAuthorization()]
         case "privacy.showPrivacyOptions":
             await NicePlay.privacy.showPrivacyOptions()
             return [:]
@@ -183,12 +185,18 @@ public enum NicePlayBridge {
 
         case "analytics.handleDeepLink":
             return ["accepted": NicePlay.analytics.handleDeepLink(try required("url"))]
+        case "analytics.prepareFirebaseForStartup":
+            return ["value": NicePlay.prepareFirebaseForStartup()]
+        case "analytics.firebaseDidConfigure":
+            NicePlay.analytics.firebaseDidConfigure()
+            return [:]
         case "analytics.setConsent":
             func granted(_ value: Any?) -> Bool {
                 guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
                 return flag.boolValue
             }
-            NicePlay.analytics.setConsent(firebase: granted(args["firebase"]), adjust: granted(args["adjust"]))
+            NicePlay.analytics.setConsent(firebase: granted(args["firebase"]), adjust: granted(args["adjust"]),
+                                          diagnostics: granted(args["diagnostics"]))
             return [:]
         case "analytics.trackEvent":
             let params = (args["params"] as? [String: Any])?.mapValues { text($0) }

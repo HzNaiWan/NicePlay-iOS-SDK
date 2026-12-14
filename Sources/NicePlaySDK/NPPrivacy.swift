@@ -4,9 +4,7 @@ import UserMessagingPlatform
 
 /// 隐私合规。通过 `NicePlay.privacy` 使用。
 ///
-/// 首次启动的顺序：先让玩家同意隐私政策（后台开了才有），再走 Google 的数据使用同意流程（按玩家所在地区决定是否弹窗），
-/// 然后是系统的“允许跟踪”询问（后台开了才有），之后才初始化广告和归因。SDK 在 `NicePlay.start` 里按这个顺序执行，
-/// 游戏通常只需要在设置界面提供“隐私设置”入口。
+/// 首次启动只处理协议和适用的 UMP 流程。游戏另行选择合适时机主动请求 ATT。
 @MainActor
 public final class NPPrivacy {
     private let agreement: NPAgreement
@@ -18,6 +16,7 @@ public final class NPPrivacy {
     private var umpUpdated = false
     private var consentGeneration = 0
     private var presentingConsent = false
+    private var presentingTracking = false
     var started = false
 
     /// 协议同意状态变了。参数表示是不是玩家刚同意了协议（false 是只改了推送同意）。SDK 用它记事件、同步给服务器。
@@ -32,10 +31,17 @@ public final class NPPrivacy {
     /// 广告需要包内有效的 AdMob 应用 ID。启用 UMP 时还需要本轮更新成功且允许请求。
     public var canRequestAds: Bool { policy(firebase: false, adjust: false).canRequestAds }
 
-    func policy(firebase: Bool, adjust: Bool) -> NPStartupPolicy {
+    func policy(firebase: Bool, adjust: Bool, diagnostics: Bool = false) -> NPStartupPolicy {
         NPStartupPolicy(started: started, agreementAccepted: isAgreementAccepted, umpRequired: config.consentEnabled,
                         umpUpdated: umpUpdated, umpCanRequestAds: NPStartupPolicy.hasAdMobAppID && umpUpdated && ConsentInformation.shared.canRequestAds,
-                        trackingAuthorized: isTrackingAuthorized, firebaseConsent: firebase, adjustConsent: adjust)
+                        trackingAuthorized: isTrackingAuthorized, firebaseConsent: firebase, adjustConsent: adjust,
+                        diagnosticsConsent: diagnostics)
+    }
+
+    func beginStartup() {
+        started = false
+        umpUpdated = false
+        consentGeneration += 1
     }
 
     /// 玩家所在地区是否要求提供“隐私设置”入口（欧盟、英国等）。为 true 时游戏的设置界面必须有一个按钮调用 `showPrivacyOptions`。
@@ -66,7 +72,6 @@ public final class NPPrivacy {
     func runStartupFlow(from presenter: UIViewController?) async -> Bool {
         guard await requestAgreement(from: presenter) else { return false }
         await requestConsent(from: presenter)
-        await requestTracking()
         return true
     }
 
@@ -92,7 +97,7 @@ public final class NPPrivacy {
 
     /// 走 Google 的数据使用同意流程：需要时弹出同意表单，不需要时直接结束。任何失败都不阻塞游戏。
     public func requestConsent(from presenter: UIViewController? = nil) async {
-        guard !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
         presentingConsent = true
         defer { presentingConsent = false }
         consentGeneration += 1
@@ -118,23 +123,37 @@ public final class NPPrivacy {
         onConsentChanged?()
     }
 
-    /// 系统的“允许跟踪”询问。只在后台开启、玩家还没回答过、并且游戏的 Info.plist 里写了用途说明时才弹。
+    /// 兼容旧入口。调用条件和新入口完全相同，启动流程不会自动调用。
     public func requestTracking() async {
-        guard config.attEnabled, isAgreementAccepted, ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
-        guard let usage = Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") as? String,
-              !usage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            NPLog.w("NSUserTrackingUsageDescription is missing in Info.plist, skipping the tracking prompt")
-            return
+        _ = await requestTrackingAuthorization()
+    }
+
+    /// 仅在前台、已完成必要流程且玩家允许有效的归因用途时询问。返回该用途当前是否获准。
+    /// 关闭 attEnabled 只关闭 NicePlay 的询问入口。宿主自行申请时不应再调用此方法。
+    @discardableResult
+    public func requestTrackingAuthorization() async -> Bool {
+        guard let analytics = NicePlay.analytics else { return false }
+        let purpose = policy(firebase: false, adjust: analytics.adjustConsent)
+        guard purpose.trackingPurposeAllowed, analytics.runtime.hasTrackingPurpose else { return false }
+        guard ATTrackingManager.trackingAuthorizationStatus == .notDetermined else {
+            onConsentChanged?()
+            return isTrackingAuthorized
         }
-        // 应用不在前台时系统不会显示这个询问
-        await waitUntilActive()
+        guard purpose.canPromptTracking(enabled: config.attEnabled, configured: analytics.runtime.hasTrackingPurpose,
+                                        foreground: UIApplication.shared.applicationState == .active,
+                                        undecided: ATTrackingManager.trackingAuthorizationStatus == .notDetermined,
+                                        busy: presentingConsent || presentingTracking || Task.isCancelled,
+                                        usage: Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") as? String) else { return false }
+        presentingTracking = true
+        defer { presentingTracking = false }
         _ = await ATTrackingManager.requestTrackingAuthorization()
         onConsentChanged?()
+        return analytics.runtime.hasTrackingPurpose && policy(firebase: false, adjust: analytics.adjustConsent).adjust
     }
 
     /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
     public func showPrivacyOptions(from presenter: UIViewController? = nil) async {
-        guard !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
         presentingConsent = true
         defer { presentingConsent = false }
         consentGeneration += 1
@@ -177,11 +196,4 @@ public final class NPPrivacy {
         return true
     }
 
-    private func waitUntilActive() async {
-        // 先让出一小段时间：刚打开外部页面时应用还没来得及离开前台
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        while UIApplication.shared.applicationState != .active {
-            try? await Task.sleep(nanoseconds: 300_000_000)
-        }
-    }
 }

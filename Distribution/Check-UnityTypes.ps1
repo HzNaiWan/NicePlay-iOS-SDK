@@ -18,7 +18,7 @@ function Build-NicePlayCheck($name, [string[]]$sources, [Microsoft.CodeAnalysis.
   if ($name -like "NicePlay.Check.*") {
     $testAssembly = [Reflection.Assembly]::Load($stream.ToArray())
     $testAssembly.GetType("NicePlay.Check").GetMethod("Run").Invoke($null, @())
-    Write-Host "Runtime isolation, consent, guest payment and six feature contracts ok"
+    Write-Host "$name checks passed"
   }
   Write-Host "$name ok $($stream.Length) bytes"
   $ref = [Microsoft.CodeAnalysis.MetadataReference]::CreateFromImage($stream.ToArray())
@@ -35,7 +35,30 @@ public enum HideFlags {HideAndDontSave}
 public static class Resources {public static Object Load(string key){return null;} public static T Load<T>(string key){return default(T);} }
 public static class Debug {public static void Log(object o){} public static void LogWarning(object o){} public static void LogException(Exception e){} }
 public static class Application {public static bool isEditor;}
-public static class JsonUtility {public static T FromJson<T>(string data){return default(T);} public static string ToJson(object obj){return "{}";} }
+public static class JsonUtility {
+    public static T FromJson<T>(string data){
+        if (typeof(T).Name != "BoolValue") return default(T);
+        var value = Activator.CreateInstance(typeof(T));
+        typeof(T).GetField("value").SetValue(value, data == "{\"value\":true}");
+        return (T)value;
+    }
+    public static string ToJson(object obj){return "{}";}
+}
+public struct Vector2 {}
+public struct Vector3 { public Vector3(float x,float y,float z){} }
+public struct Rect { public float yMax; public Rect(float x,float y,float width,float height){yMax=y+height;} }
+public struct Matrix4x4 { public static Matrix4x4 Scale(Vector3 v)=>default; }
+public static class Screen { public static int width,height; public static Rect safeArea; }
+public static class Mathf { public static float Max(float a,float b)=>Math.Max(a,b); }
+public static class GUI { public static bool enabled; public static Matrix4x4 matrix; }
+public static class GUILayout {
+    public static void Label(string text){} public static object Height(float h)=>null;
+    public static bool Button(string text, object height)=>false;
+    public static bool Toggle(bool value,string text)=>value;
+    public static void BeginArea(Rect r){} public static void EndArea(){}
+    public static Vector2 BeginScrollView(Vector2 v,params object[] args)=>v;
+    public static void EndScrollView(){}
+}
 public class TooltipAttribute:Attribute {public TooltipAttribute(string name){}}
 public class HeaderAttribute:Attribute {public HeaderAttribute(string name){}}
 public enum RuntimeInitializeLoadType {SubsystemRegistration}
@@ -62,13 +85,20 @@ foreach ($platform in @("UNITY_EDITOR","UNITY_ANDROID","UNITY_IOS")){
   $hostref=Build-NicePlayCheck "NicePlay.Runtime" $hostfiles ($base+@($unity,$core))
   # The 0.3.x compatibility UPM compiles all Runtime files in one source assembly.
   $sourceRef=Build-NicePlayCheck "NicePlay.SourceRuntime.$platform" ($files+$hostfiles) ($base+@($unity))
+  $demo = "#define $platform" + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Samples~/Demo/NicePlayDemo.cs") -Raw)
+  $sampleRef = Build-NicePlayCheck "NicePlay.Demo.$platform" @($demo) ($base+@($unity,$sourceRef))
 }
 
 $runtimeChecks = @'
 using System;
 using NicePlay.Internal;
 namespace NicePlay {
+#if UNITY_IOS
+public class Check : IIOSBridge {
+#else
 public class Check : IBridge {
+#endif
+    private static int lastId;
     private static int inits;
     private static string method, payload;
     public void Init(string json) { inits++; }
@@ -77,7 +107,37 @@ public class Check : IBridge {
         if (name == "analytics.lastDeepLink") return "{\"url\":\"https://promo.example.org/one\"}";
         return "{}";
     }
-    public void Invoke(int id, string name, string args) { method = name; payload = args; }
+    public void Invoke(int id, string name, string args) { lastId = id; method = name; payload = args; }
+    private static void Reply(string expectedMethod, string expectedPayload, string result) {
+        if (method != expectedMethod || payload != expectedPayload) throw new Exception("Unexpected call to " + method + " with " + payload);
+        Dispatcher.Result(lastId, 0, result);
+        var update = typeof(Dispatcher).GetMethod("Update", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        update.Invoke(new Dispatcher(), null);
+        method = null;
+    }
+    private static void CheckTracking() {
+        method = null;
+#if UNITY_IOS
+        foreach (bool value in new[] {false, true}) {
+            string response = value ? "{\"value\":true}" : "{\"value\":false}";
+            var prepare = NicePlaySDK.Analytics.PrepareFirebaseForStartupAsync();
+            Reply("analytics.prepareFirebaseForStartup", "{}", response);
+            if (!prepare.IsCompleted || prepare.Result != value) throw new Exception("Firebase startup result lost");
+            var tracking = NicePlaySDK.Privacy.RequestTrackingAuthorizationAsync();
+            Reply("privacy.requestTrackingAuthorization", "{}", response);
+            if (!tracking.IsCompleted || tracking.Result != value) throw new Exception("Tracking authorization result lost");
+        }
+        var ready = NicePlaySDK.Analytics.FirebaseDidConfigureAsync();
+        Reply("analytics.firebaseDidConfigure", "{}", "{}");
+        if (!ready.IsCompletedSuccessfully) throw new Exception("Firebase configuration notification failed");
+#else
+        var prepare = NicePlaySDK.Analytics.PrepareFirebaseForStartupAsync();
+        var tracking = NicePlaySDK.Privacy.RequestTrackingAuthorizationAsync();
+        var ready = NicePlaySDK.Analytics.FirebaseDidConfigureAsync();
+        if (method != null || !prepare.IsCompleted || prepare.Result || !tracking.IsCompleted || tracking.Result || !ready.IsCompletedSuccessfully)
+            throw new Exception("iOS-only command sent to non-iOS bridge");
+#endif
+    }
     private static void Reject(Action action, int code) {
         try { action(); }
         catch (NicePlayException e) { if (e.Code == code) return; throw; }
@@ -130,6 +190,10 @@ public class Check : IBridge {
         settings.adjustSandbox = true;
         if (!settings.ToOptions().adjustSandbox) throw new Exception("Explicit sandbox was ignored");
         Reject(() => NicePlaySDK.Analytics.SetConsent(true, true), NicePlayException.NotInitialized);
+        Reject(() => NicePlaySDK.Analytics.PrepareFirebaseForStartupAsync().GetAwaiter().GetResult(), NicePlayException.NotInitialized);
+        Reject(() => NicePlaySDK.Privacy.RequestTrackingAuthorizationAsync().GetAwaiter().GetResult(), NicePlayException.NotInitialized);
+        Reject(() => NicePlaySDK.Analytics.FirebaseDidConfigureAsync(), NicePlayException.NotInitialized);
+        Reject(() => NicePlaySDK.Analytics.SetConsentAsync(true, true, true).GetAwaiter().GetResult(), NicePlayException.NotInitialized);
         var options = new NicePlayOptions { appId = "game", baseUrl = "https://example.com/api", appKey = "fixture" };
         Reject(() => NicePlaySDK.Init(options), NicePlayException.NotInitialized);
         Dispatcher.CreateNativeBridge = () => new Check();
@@ -184,8 +248,22 @@ public class Check : IBridge {
         foreach (bool adjust in new[] {false, true}) {
             NicePlaySDK.Analytics.SetConsent(firebase, adjust);
             string expected = "{\"firebase\":" + (firebase ? "true" : "false") + ",\"adjust\":" + (adjust ? "true" : "false") + "}";
-            if (method != "analytics.setConsent" || payload != expected) throw new Exception("Consent payload mismatch");
+            Reply("analytics.setConsent", expected, "{}");
+            foreach (bool diagnostics in new[] {false, true}) {
+#if UNITY_IOS
+                string three = expected.TrimEnd('}') + ",\"diagnostics\":" + (diagnostics ? "true" : "false") + "}";
+#else
+                string three = "{\"firebase\":" + (firebase && diagnostics ? "true" : "false") + ",\"adjust\":" + (adjust ? "true" : "false") + "}";
+#endif
+                NicePlaySDK.Analytics.SetConsent(firebase, adjust, diagnostics);
+                Reply("analytics.setConsent", three, "{}");
+                var sent = NicePlaySDK.Analytics.SetConsentAsync(firebase, adjust, diagnostics);
+                if (sent.IsCompleted) throw new Exception("Consent completed before the native callback");
+                Reply("analytics.setConsent", three, "{}");
+                if (!sent.IsCompletedSuccessfully) throw new Exception("Consent callback failed");
+            }
         }
+        CheckTracking();
     }
 }
 }
@@ -258,3 +336,115 @@ namespace NicePlay {
 $androidHook = '#define UNITY_ANDROID' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root 'niceplay-unity/Editor/NicePlayAndroidPostProcess.cs') -Raw)
 $checked = Build-NicePlayCheck 'NicePlay.Check.ExportAndroid' @($androidHook, $androidExportCheck) $base
 Write-Host 'Optional AdMob Android manifest export ok'
+
+# Execute the real iOS export callback. Replace Xcode objects with an in-memory
+# plist and inert project writer, keeping file selection and copy on disk.
+$iosExportCheck = @'
+using System;
+using System.IO;
+using UnityEditor;
+using UnityEditor.iOS.Xcode;
+using NicePlay.Editor;
+namespace UnityEngine { public static class Application { public static string productName = "Fixture"; } }
+namespace UnityEditor {
+    public enum BuildTarget { iOS }
+    public enum iOSSdkVersion { DeviceSDK, SimulatorSDK }
+    public static class PlayerSettings { public static class iOS { public static iOSSdkVersion sdkVersion; } }
+    namespace Callbacks { public class PostProcessBuildAttribute : Attribute { public PostProcessBuildAttribute(int priority) {} } }
+    namespace Build { public class BuildFailedException : Exception { public BuildFailedException(string message) : base(message) {} } }
+    namespace PackageManager {
+        public class PackageInfo {
+            public static PackageInfo package = new PackageInfo();
+            public static PackageInfo FindForAssembly(System.Reflection.Assembly assembly) => package;
+            public string resolvedPath;
+        }
+    }
+    namespace iOS.Xcode {
+        public enum PBXSourceTree { Source }
+        public class PBXProject {
+            public static string GetPBXProjectPath(string path) => path;
+            public string GetUnityMainTargetGuid() => "app";
+            public string GetUnityFrameworkTargetGuid() => "framework";
+            public void ReadFromFile(string path) {}
+            public void WriteToFile(string path) {}
+            public string FindFileGuidByProjectPath(string path) => null;
+            public string AddFile(string a, string b, PBXSourceTree tree) => a;
+            public void AddFileToBuild(string target, string guid) {}
+            public void UpdateBuildProperty(string target, string key, string[] add, string[] remove) {}
+            public void SetBuildProperty(string target, string key, string value) {}
+        }
+        public class ProjectCapabilityManager {
+            public ProjectCapabilityManager(string path, string file, string name, string guid) {}
+            public void AddSignInWithApple() {}
+            public void WriteToFile() {}
+        }
+        public class PlistDocument {
+            public static PlistElementDict original, written;
+            public PlistElementDict root;
+            public void ReadFromFile(string path) { root = original; }
+            public void WriteToFile(string path) { written = root; }
+        }
+        public class PlistElementDict {
+            public readonly System.Collections.Generic.Dictionary<string,object> values = new System.Collections.Generic.Dictionary<string,object>();
+            public void SetBoolean(string k,bool v) { values[k] = v; }
+            public void SetString(string k,string v) { values[k] = v; }
+            public PlistElementDict this[string key] => null;
+            public PlistElementDict AsArray() => this;
+            public PlistElementDict CreateArray(string key) => this;
+            public PlistElementDict AddDict() => this;
+            public void AddString(string s) {}
+        }
+    }
+}
+namespace NicePlay.Editor {
+    public class NicePlaySettingsEditor {
+        public string admobAppIdIOS, trackingUsageDescription, googleClientIdIOS, facebookAppIdIOS, facebookClientTokenIOS, facebookDisplayNameIOS, tiktokClientKeyIOS;
+        public bool signInWithApple;
+        public static NicePlaySettingsEditor settings = new NicePlaySettingsEditor();
+        public static NicePlaySettingsEditor Find() => settings;
+    }
+}
+namespace NicePlay {
+    public static class Check {
+        public static void Run() {
+            var keys = new[] {
+                "FIREBASE_ANALYTICS_COLLECTION_ENABLED", "FirebaseCrashlyticsCollectionEnabled",
+                "GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE", "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_STORAGE",
+                "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_USER_DATA", "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS",
+                "GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED", "FirebaseAutomaticScreenReportingEnabled",
+                "GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED"
+            };
+            string folder = Path.Combine(Path.GetTempPath(), "np-export-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try {
+                UnityEditor.PackageManager.PackageInfo.package.resolvedPath = folder;
+                foreach (var slice in new[] { "device", "simulator" }) {
+                    bool device = slice == "device";
+                    PlayerSettings.iOS.sdkVersion = device ? iOSSdkVersion.DeviceSDK : iOSSdkVersion.SimulatorSDK;
+                    var source = Directory.CreateDirectory(Path.Combine(folder, "Native~", slice));
+                    File.WriteAllText(Path.Combine(source.FullName, "libNicePlaySDK.a"), slice);
+                    NicePlaySettingsEditor.settings.trackingUsageDescription = device ? "  " : "  purpose  ";
+                    var plist = PlistDocument.original = new PlistElementDict();
+                    PlistDocument.written = null;
+                    if (device) {
+                        plist.SetString("NSUserTrackingUsageDescription", "existing");
+                        foreach (var key in keys) plist.SetBoolean(key, true);
+                    }
+                    NicePlayIOSPostProcess.OnPostProcessBuild(BuildTarget.iOS, folder);
+                    var result = PlistDocument.written.values;
+                    foreach (var key in keys)
+                        if (!Equals(result[key], false)) throw new Exception("Unsafe export default for " + key);
+                    if (!Equals(result["GADDelayAppMeasurementInit"], true) ||
+                        !Equals(result["NSUserTrackingUsageDescription"], device ? "existing" : "purpose"))
+                        throw new Exception("Unexpected ad or tracking setup");
+                    if (File.ReadAllText(Path.Combine(folder, "Libraries", "NicePlay", "libNicePlaySDK.a")) != slice)
+                        throw new Exception("Wrong archive for " + slice);
+                }
+            }
+            finally { Directory.Delete(folder, true); }
+        }
+    }
+}
+'@
+$iosHook = '#define UNITY_IOS' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root 'niceplay-unity/Editor/NicePlayIOSPostProcess.cs') -Raw)
+$checked = Build-NicePlayCheck 'NicePlay.Check.ExportIOS' @($iosHook, $iosExportCheck) $base

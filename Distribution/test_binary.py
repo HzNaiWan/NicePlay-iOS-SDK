@@ -121,10 +121,28 @@ class ContractTests(unittest.TestCase):
             self.assertNotIn("legacyStorageBaseUrl", source)
             self.assertNotIn("adjustPurchaseEventToken", source)
         self.assertNotIn("identifierForVendor", b.text(b.IOS / "Sources/NicePlaySDK/NPInternal.swift"))
-        for key in ("FacebookAutoLogAppEventsEnabled", "FacebookAdvertiserIDCollectionEnabled",
-                    "FIREBASE_ANALYTICS_COLLECTION_ENABLED", "FirebaseCrashlyticsCollectionEnabled"):
+        for key in ("FacebookAutoLogAppEventsEnabled", "FacebookAdvertiserIDCollectionEnabled"):
             self.assertIn(f"{key}: false", b.text(b.IOS / "Demo/project.yml"))
             self.assertIn(f'SetBoolean("{key}", false)', b.text(b.UNITY / "Editor/NicePlayIOSPostProcess.cs"))
+
+    def test_ios_only_consent_bridge_and_optional_firebase(self):
+        swift = b.text(b.IOS / "Sources/NicePlaySDK/NicePlayBridge.swift")
+        managed = b.text(b.UNITY / "Runtime/NicePlaySDK.cs")
+        for key in u.IOS_PRIVACY_BRIDGE + (b"diagnostics",):
+            for source in (swift, managed):
+                self.assertIn(f'"{key.decode()}"', source)
+        self.assertIn('diagnostics: granted(args["diagnostics"])', swift)
+        self.assertNotIn("firebase", b.text(b.UNITY / "Editor/NicePlayDependencies.xml").lower())
+        editor = b.text(b.UNITY / "Editor/NicePlayIOSPostProcess.cs")
+        demo = b.text(b.IOS / "Demo/project.yml")
+        self.assertIn("root.SetBoolean(key, false)", editor)
+        for key in ("FIREBASE_ANALYTICS_COLLECTION_ENABLED", "FirebaseCrashlyticsCollectionEnabled",
+                    "GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE", "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_STORAGE",
+                    "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_USER_DATA", "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS",
+                    "GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED", "FirebaseAutomaticScreenReportingEnabled",
+                    "GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED"):
+            self.assertIn(f'"{key}"', editor)
+            self.assertIn(f"{key}: false", demo)
 
     def test_optional_admob_ios_export_and_startup(self):
         editor = b.text(b.UNITY / "Editor/NicePlayIOSPostProcess.cs")
@@ -138,7 +156,7 @@ class ContractTests(unittest.TestCase):
         privacy = b.text(b.IOS / "Sources/NicePlaySDK/NPPrivacy.swift")
         for method in ("requestConsent", "showPrivacyOptions"):
             body = privacy.split("public func " + method + "(", 1)[1].split("\n    }", 1)[0]
-            self.assertRegex(body, r"guard (?:!presentingConsent, )?NPStartupPolicy\.hasAdMobAppID")
+            self.assertIn("guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID", body)
         self.assertIn("umpUpdated = previouslyUpdated", body)
 
 
@@ -164,7 +182,8 @@ class DistributionTests(unittest.TestCase):
                 lib["SupportedPlatformVariant"] = "simulator"
             self.libraries.append(lib)
             framework = self.xc / key / lib["LibraryPath"]
-            b.write(framework / b.SDK, key + " adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE + u.FEATURE_BRIDGE).decode())
+            b.write(framework / b.SDK, key + " adjustClientVersion " +
+                    b" ".join(u.ADJUST_BRIDGE + u.FEATURE_BRIDGE + u.IOS_PRIVACY_BRIDGE).decode())
             b.write(framework / "Modules/NicePlaySDK.swiftmodule/arm64.swiftinterface", "// binary interface")
         (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries}))
         b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
@@ -265,6 +284,13 @@ class DistributionTests(unittest.TestCase):
     def test_old_ios_analytics_only_binary_rejected(self):
         framework = self.xc / "ios-arm64/NicePlaySDK.framework"
         b.write(framework / b.SDK, "adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE).decode())
+        b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
+        with self.assertRaisesRegex(ValueError, "lacks the required native bridge commands"):
+            self.stage()
+
+    def test_old_ios_without_explicit_tracking_request_rejected(self):
+        framework = self.xc / "ios-arm64/NicePlaySDK.framework"
+        b.write(framework / b.SDK, "adjustClientVersion " + b" ".join(u.ADJUST_BRIDGE + u.FEATURE_BRIDGE).decode())
         b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
         with self.assertRaisesRegex(ValueError, "lacks the required native bridge commands"):
             self.stage()

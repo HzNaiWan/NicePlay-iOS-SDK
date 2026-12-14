@@ -167,7 +167,7 @@ final class AdjustTests: XCTestCase {
         transport.ok("/analytics/adjust", "{}")
         let api = newAPI(transport)
         api.client.token = "session-A"
-        try await api.reportAdjust(version: 3, consent: true, adid: adid, labels: ["network": "Organic", "token": "bad"], expectedToken: "session-A")
+        try await api.reportAdjust(version: 3, consent: true, adid: adid, labels: ["network": "Organic", "token": "bad"], expectedToken: "session-A", trackingAuthorized: true)
         try await api.reportAdjust(version: 0, consent: false, adid: adid, labels: ["network": "Organic"], expectedToken: "session-A")
         let first = transport.requests[0]
         XCTAssertTrue(first.url.hasSuffix("/sdk/client/v1/analytics/adjust"))
@@ -177,6 +177,8 @@ final class AdjustTests: XCTestCase {
         XCTAssertNotNil(first.headers["X-NP-Sign"])
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(first.body)) as? [String: Any])
         XCTAssertEqual(body["adid"] as? String, adid)
+        XCTAssertEqual(NPAdjustPolicy.boolean(body["attAuthorized"]), true)
+        XCTAssertEqual(NPAdjustPolicy.boolean(body["consent"]), true)
         XCTAssertEqual(body["network"] as? String, "Organic")
         XCTAssertNil(body["token"])
         let revoke = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(transport.requests[1].body)) as? [String: Any])
@@ -184,7 +186,7 @@ final class AdjustTests: XCTestCase {
         XCTAssertEqual(revoke["consent"] as? Bool, false)
         XCTAssertEqual(revoke["version"] as? Int, 0)
         let missing = await npError {
-            try await api.reportAdjust(version: 0, consent: true, adid: self.adid, labels: [:], expectedToken: "session-A")
+            try await api.reportAdjust(version: 0, consent: true, adid: self.adid, labels: [:], expectedToken: "session-A", trackingAuthorized: true)
         }
         XCTAssertNotNil(missing)
         api.client.token = "session-B"
@@ -195,5 +197,40 @@ final class AdjustTests: XCTestCase {
             XCTAssertNotNil(error)
         }
         XCTAssertEqual(transport.requests.count, 2)
+    }
+
+    func testMissingOrDeniedATTAndWithdrawalsNeverSendIdentifiers() async throws {
+        let transport = FakeTransport()
+        transport.ok("/analytics/adjust", "{}")
+        let api = newAPI(transport)
+        api.client.token = "session-A"
+        let fields = ["network": "Organic", "tracker": "campaign"]
+        try await api.reportAdjust(version: 1, consent: true, adid: adid, labels: fields, expectedToken: "session-A")
+        try await api.reportAdjust(version: 1, consent: true, adid: adid, labels: fields, expectedToken: "session-A", trackingAuthorized: false)
+        try await api.reportAdjust(version: 1, consent: false, adid: adid, labels: fields, expectedToken: "session-A", trackingAuthorized: true)
+        XCTAssertEqual(transport.requests.count, 3)
+        for request in transport.requests {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.body)) as? JSON)
+            XCTAssertEqual(Set(body.keys), ["version", "consent"])
+            XCTAssertEqual(NPAdjustPolicy.boolean(body["consent"]), false)
+            XCTAssertEqual(request.headers["X-NP-Platform"], "ios")
+        }
+    }
+
+    func testClockAdjustmentDoesNotReplayIdentifyingPayloadWithoutNewAuthorization() async throws {
+        let transport = FakeTransport()
+        let api = newAPI(transport)
+        api.client.token = "session-A"
+        transport.fail("/analytics/adjust", NPErrorCode.serverTimestamp)
+        let failure = await npError {
+            try await api.reportAdjust(version: 3, consent: true, adid: self.adid, labels: [:],
+                                       expectedToken: "session-A", trackingAuthorized: true)
+        }
+        XCTAssertEqual(failure?.code, NPErrorCode.serverTimestamp)
+        XCTAssertEqual(transport.requests.count, 1)
+        transport.ok("/analytics/adjust", "{}")
+        try await api.reportAdjust(version: 3, consent: false, adid: nil, labels: [:], expectedToken: "session-A")
+        let withdrawal = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(transport.requests.last?.body)) as? JSON)
+        XCTAssertEqual(Set(withdrawal.keys), ["version", "consent"])
     }
 }

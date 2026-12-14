@@ -1,4 +1,6 @@
 import Foundation
+import ObjectiveC
+import UIKit
 
 /// 归因与数据上报。通过 `NicePlay.analytics` 使用。
 ///
@@ -6,40 +8,55 @@ import Foundation
 @MainActor
 public final class NPAnalytics {
     let runtime: NPAdjustRuntime
-    private var firebaseEnabled = false
+    private let firebase = NPFirebaseHost()
     private var choice: NPAnalyticsConsent
     var firebaseConsent: Bool { choice.firebase && choice.matches(NicePlay.currentUser?.userId) }
     var adjustConsent: Bool { choice.adjust && choice.matches(NicePlay.currentUser?.userId) }
+    var diagnosticsConsent: Bool { choice.diagnostics && choice.matches(NicePlay.currentUser?.userId) }
     var onConsentChanged: (() -> Void)?
 
     /// 游戏获得对应的明确授权后调用。只在本次进程有效，退出、换玩家或协议升级后须重新传入。
     public func setConsent(firebase: Bool, adjust: Bool) {
-        choice.set(firebase: firebase, adjust: adjust)
+        setConsent(firebase: firebase, adjust: adjust, diagnostics: false)
+    }
+
+    /// 三项均须独立授权。旧的双参数入口永远将诊断设为关闭。
+    public func setConsent(firebase: Bool, adjust: Bool, diagnostics: Bool) {
+        if choice.adjust && !adjust { runtime.rememberWithdrawal() }
+        choice.set(firebase: firebase, adjust: adjust, diagnostics: diagnostics)
         onConsentChanged?()
     }
 
+    func prepareFirebase() -> Bool { firebase.prepare() }
+
+    /// 宿主完成默认 FirebaseApp 配置后调用。未在本进程完成安全准备时拒绝开启。
+    public func firebaseDidConfigure() {
+        firebase.didConfigure()
+        onConsentChanged?()
+    }
+
+    func suspendFirebase() { firebase.suspend() }
+
     func configure(agreementVersion: Int) {
+        let wasAuthorized = choice.adjust
         choice.configure(agreementVersion: agreementVersion)
+        if wasAuthorized && !choice.adjust { runtime.rememberWithdrawal() }
     }
 
     func selectPlayer(_ player: String?) {
         if choice.selectPlayer(player) {
             // 先断开旧会话，再关闭转发。不能把切号当成旧账号的显式撤回。
             runtime.changeSession(user: nil, token: nil)
-            onConsentChanged?()
         }
+        onConsentChanged?()
     }
 
     func apply(_ policy: NPStartupPolicy, userId: String?) {
-        if firebaseEnabled != policy.firebase {
-            if firebaseEnabled { setUserId(nil) }
-            firebaseEnabled = policy.firebase
-            if firebaseEnabled, let id = userId { setUserId(id) }
-        }
+        firebase.apply(policy, userId: userId)
         runtime.apply(policy)
     }
 
-    /// SDK 内置事件（登录、角色、支付、广告等，事件名见 `NPEvents`）的通知。游戏可以转发给自己的数据平台。在主线程回调。
+    /// 独立基础统计授权后，向宿主发送内置事件（不要求安装 Firebase）。业务回调不受影响。
     public var onEvent: ((_ name: String, _ params: [String: String]) -> Void)?
 
     init(options: NicePlayOptions, api: NPAPI, store: NPStore, cachedPlayer: String?) {
@@ -67,12 +84,9 @@ public final class NPAnalytics {
     func builtin(_ name: String, _ params: [String: String] = [:]) {
         NPLog.i("Event \(name)")
         let safe = NPAdjustPolicy.safeParameters(params)
-        onEvent?(name, safe)
-        if firebaseEnabled, NicePlay.privacy.policy(firebase: firebaseConsent, adjust: false).firebase, let type = NSClassFromString("FIRAnalytics") as? NSObject.Type {
-            let selector = NSSelectorFromString("logEventWithName:parameters:")
-            if type.responds(to: selector) {
-                _ = (type as AnyObject).perform(selector, with: name, with: safe)
-            }
+        if NicePlay.privacy.policy(firebase: firebaseConsent, adjust: false).firebase {
+            firebase.log(name, safe)
+            onEvent?(name, safe)
         }
         runtime.builtin(name, params: safe)
     }
@@ -87,26 +101,113 @@ public final class NPAnalytics {
         runtime.ad(value: value, currency: currency, network: network, unit: adUnit, placement: placement)
     }
 
-    /// 把玩家 ID 带到崩溃报告里，方便按玩家排查。游戏工程里没有接 Firebase Crashlytics 时什么都不做。
-    /// 通过运行时查找调用，SDK 本身不依赖 Firebase。
-    func setUserId(_ userId: String?) {
-        guard firebaseEnabled, userId == nil || firebaseConsent, let crashlytics = NPAnalytics.crashlytics() else { return }
-        let selector = NSSelectorFromString("setUserID:")
-        if crashlytics.responds(to: selector) { _ = crashlytics.perform(selector, with: userId ?? "") }
+    func recordNonFatal() {
+        guard NicePlay.privacy.policy(firebase: false, adjust: false, diagnostics: diagnosticsConsent).diagnostics else { return }
+        firebase.recordNonFatal()
+    }
+}
+
+/// 可选宿主依赖。只接管主动调用 prepare 的宿主，不在未集成 Firebase 时加载或配置它。
+@MainActor
+private final class NPFirebaseHost {
+    private var prepared = false
+    private var ready = false
+    private var enabled = false
+    private var diagnosticID: String?
+    private var crash: NSObject?
+    private var analytics: NSObject.Type? { NSClassFromString("FIRAnalytics") as? NSObject.Type }
+    private let collection = NSSelectorFromString("setAnalyticsCollectionEnabled:")
+    private let consent = NSSelectorFromString("setConsent:")
+    private let reset = NSSelectorFromString("resetAnalyticsData")
+
+    private var configured: Bool {
+        guard let app = NSClassFromString("FIRApp") as? NSObject.Type,
+              app.responds(to: NSSelectorFromString("defaultApp")) else { return false }
+        return app.perform(NSSelectorFromString("defaultApp")) != nil
     }
 
-    /// 记一条非致命错误到 Crashlytics。
-    func recordNonFatal(code: String, message: String) {
-        guard firebaseEnabled, firebaseConsent, let crashlytics = NPAnalytics.crashlytics() else { return }
+    /// Objective-C 的 BOOL 参数不是对象，不能直接用 perform(_:with:) 传 NSNumber。
+    private func setCollection(_ value: Bool, _ type: NSObject.Type) {
+        guard let method = class_getClassMethod(type, collection) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Setter.self)(type, collection, value)
+    }
+
+    private func setAnalytics(_ value: Bool, clear: Bool = false) {
+        guard let type = analytics else { return }
+        if !value { setCollection(false, type) }
+        if clear && type.responds(to: reset) { _ = type.perform(reset) }
+        guard type.responds(to: consent), type.responds(to: collection), type.responds(to: reset) else { return }
+        _ = type.perform(consent, with: NPFirebasePolicy.consent(value))
+        if value { setCollection(true, type) }
+        enabled = value
+    }
+
+    func prepare() -> Bool {
+        guard !ready else { return false }
+        let beforeConfiguration = !configured
+        // 两种偏好都会跨进程持久化，应在默认应用配置和任何自动事件之前重新拒绝。
+        setAnalytics(false)
+        prepared = beforeConfiguration && NSClassFromString("FIRApp") != nil &&
+            NPFirebasePolicy.validDefaults(Bundle.main.infoDictionary ?? [:])
+        if let type = analytics {
+            prepared = prepared && type.responds(to: consent) && type.responds(to: collection) && type.responds(to: reset)
+        }
+        return prepared
+    }
+
+    func didConfigure() {
+        guard prepared, !ready, configured else { return }
+        setAnalytics(false, clear: true)
+        ready = true
+        guard let type = NSClassFromString("FIRCrashlytics") as? NSObject.Type,
+              type.responds(to: NSSelectorFromString("crashlytics")),
+              let instance = type.perform(NSSelectorFromString("crashlytics"))?.takeUnretainedValue() as? NSObject else { return }
+        let setter = NSSelectorFromString("setCrashlyticsCollectionEnabled:")
+        let getter = NSSelectorFromString("isCrashlyticsCollectionEnabled")
+        guard let disable = class_getInstanceMethod(type, setter),
+              let status = class_getInstanceMethod(type, getter) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+        // Crashlytics 的全局开关跨启动保留。绝不自动开启、批量上传或重放旧报告。
+        unsafeBitCast(method_getImplementation(disable), to: Setter.self)(instance, setter, false)
+        if instance.responds(to: NSSelectorFromString("setUserID:")) {
+            _ = instance.perform(NSSelectorFromString("setUserID:"), with: "")
+        }
+        guard !unsafeBitCast(method_getImplementation(status), to: Getter.self)(instance, getter) else { return }
+        crash = instance
+    }
+
+    func apply(_ policy: NPStartupPolicy, userId: String?) {
+        guard ready else { return }
+        let active = UIApplication.shared.applicationState != .background
+        let allowed = policy.firebase && active
+        if enabled != allowed { setAnalytics(allowed, clear: !policy.firebase) }
+        let id = active && policy.diagnostics ? userId.flatMap { $0.isEmpty ? nil : $0 } : nil
+        if diagnosticID != id, let crash, crash.responds(to: NSSelectorFromString("setUserID:")) {
+            _ = crash.perform(NSSelectorFromString("setUserID:"), with: id ?? "")
+            diagnosticID = id
+        }
+    }
+
+    func suspend() {
+        guard ready else { return }
+        if enabled { setAnalytics(false, clear: true) }
+        if diagnosticID != nil { _ = crash?.perform(NSSelectorFromString("setUserID:"), with: "") }
+        diagnosticID = nil
+    }
+
+    func log(_ name: String, _ params: [String: String]) {
+        let selector = NSSelectorFromString("logEventWithName:parameters:")
+        guard enabled, let type = analytics, type.responds(to: selector),
+              let safe = NPFirebasePolicy.basicParameters(name, params) else { return }
+        _ = type.perform(selector, with: name, with: safe)
+    }
+
+    func recordNonFatal() {
         let selector = NSSelectorFromString("recordError:")
-        let error = NSError(domain: "NicePlay." + code, code: 0, userInfo: [NSLocalizedDescriptionKey: message])
-        if crashlytics.responds(to: selector) { _ = crashlytics.perform(selector, with: error) }
-    }
-
-    private static func crashlytics() -> NSObject? {
-        guard let type = NSClassFromString("FIRCrashlytics") as? NSObject.Type else { return nil }
-        let selector = NSSelectorFromString("crashlytics")
-        guard type.responds(to: selector) else { return nil }
-        return type.perform(selector)?.takeUnretainedValue() as? NSObject
+        guard diagnosticID != nil, let crash, crash.responds(to: selector) else { return }
+        // 不把宿主传入的任意消息、错误详情和业务参数发送给第三方。
+        _ = crash.perform(selector, with: NSError(domain: "NicePlay.HostReported", code: 1))
     }
 }
