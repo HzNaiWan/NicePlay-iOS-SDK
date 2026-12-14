@@ -7,7 +7,7 @@
 - 统一使用同一候选构建。内部编译使用仓库源码，对外交付采用 XCFramework 和配套的 SwiftPM 或 CocoaPods 清单。
 - 游戏编号与服务地址共同隔离本地身份和缓存。游客可以试玩，默认须先绑定账号才能付款。即使游戏开放游客付款，也建议先绑定，降低重装或换机丢失账号的风险。
 - 切换游戏或环境请重启进程，切号后核对角色、区服和权益。
-- 检查 `NicePlay.initialize` 的返回值。Firebase 和 Adjust 需分别取得授权。后台按平台发布应用令牌、事件映射与购买收入策略。
+- 检查 `NicePlay.initialize` 的返回值。基础统计、Adjust 归因和崩溃诊断分别取得授权。后台按平台发布应用令牌、事件映射与购买收入策略。
 
 ## 编译与测试
 
@@ -92,11 +92,10 @@ NicePlay.onLogin = { user in /* 进入游戏；离线游客联网后会再通知
 NicePlay.onLogout = { /* 回到登录界面 */ }
 NicePlay.onBindingsChanged = { user in /* 玩家没变，绑定或解除了第三方账号：刷新账号界面即可 */ }
 
-// 两个布尔值来自游戏分别获得的授权，未选择时传 false。
-NicePlay.analytics.setConsent(firebase: firebaseGranted, adjust: adjustGranted)
 do {
-    try await NicePlay.start()          // 拉配置、隐私流程、初始化广告和归因
+    try await NicePlay.start()          // 拉配置、处理用户协议和必要的 UMP 流程，不主动申请 ATT
     let user = try await NicePlay.login()   // 自动登录；首次启动默认直接以游客进入
+    // 确认当前玩家和协议版本后，再按第 7 节传入其独立选择。
 } catch let error as NPError {
     // error.isCancelled：玩家拒绝了隐私政策，停在启动界面，允许再次调用 start
 }
@@ -132,7 +131,7 @@ let order = try await NicePlay.pay.purchase(NPPurchaseRequest(productCode: "coin
 
 **AdMob 应用 ID 可选。** 不接入广告或 UMP 时可以省略 `GADApplicationIdentifier`。应用 ID 应为 `ca-app-pub-` 加 16 位数字、`~` 和 10 位数字。请勿填入含 `/` 的广告单元 ID、未展开的变量或示例 ID。原生 SDK 只检查宿主 Info.plist 中的值，后台下发不能替代。应用 ID 缺失、空白或格式无效时不会启动 Mobile Ads 或请求 UMP，`NicePlay.privacy.canRequestAds` 和广告就绪状态保持为 false，登录和支付仍可使用。保留三方编译依赖，避免宿主其他插件提前启动广告。
 
-后台要求 UMP 时，缺少应用 ID、当次更新失败或未获许可均会关闭广告、Firebase 和 Adjust。请按实际隐私要求配置 UMP。未要求 UMP 时，Firebase 与 Adjust 仍需各自授权并通过 ATT。测试时分别用无 ID、空白 ID、有效测试 ID 冷启动，核对未授权与撤回后的状态，检查只有测试 ID 和授权条件均满足时才请求测试广告。
+后台要求 UMP 时，缺少应用 ID、当次更新失败或不允许请求广告时，广告、基础统计、诊断和 Adjust 都保持关闭。可重新调用 `await NicePlay.privacy.requestConsent()`。后台未要求 UMP 时，无广告应用也可按各自的授权进行基础统计和诊断，Adjust 仍须获得 ATT 授权。
 
 ```swift
 NicePlay.ads.setPassedLevel(level)      // 每过一关调一次，用于新手关卡保护
@@ -167,16 +166,62 @@ let displayed = await NicePlay.ads.showAppOpen(placement: "lobby")
 
 ### 6. 隐私
 
-`start` 会按顺序处理：隐私政策同意、数据使用同意弹窗（按地区）、“允许跟踪”询问（后台“隐私配置”里开启）。这些状态与单独的分析授权共同决定是否可转发数据。
+`start` 先处理用户协议，再处理按地区配置的 UMP。之后即可进入游戏，无需等待 ATT。UMP 的广告请求状态不能代替三项独立授权。
 
 - `NicePlay.privacy.isPrivacyOptionsRequired` 为 true 时，在设置界面提供“隐私设置”按钮，调 `await NicePlay.privacy.showPrivacyOptions()`。用了账号中心的话，里面已经有。
 - 隐私政策、用户协议、客服入口：`openPrivacyPolicy()`、`openTerms()`、`openSupport()`。
-- 后台提高协议版本号后，SDK 在下次 `start` 时重新征求协议同意。宿主须重新核对并设置两项统计授权。
+- 后台提高协议版本号后，SDK 在下次 `start` 时重新征求协议同意。宿主须重新核对并设置三项授权。
 - 后台开了“韩国条款页”时，韩国地区的玩家看到逐项开关的条款页（地区取 `NicePlayOptions.region`，没填用设备地区）。推送两项的结果用 `NicePlay.privacy.pushConsent`、`nightPushConsent` 读取，游戏设置里的开关用 `setPushConsent(_:nightPushConsent:)` 修改。SDK 只记录和同步同意，发不发推送由游戏自己的推送服务按这个结果决定。
 
 ### 7. 授权与 Adjust
 
-每次启动分别读取 Firebase 和 Adjust 的真实授权并设置。改变选择时再次调用 `NicePlay.analytics.setConsent(firebase:adjust:)`，同时传两个当前值。ATT 需要已授权。启用 UMP 时，本次更新须成功且允许请求。不要让其他插件提前启动同一服务或重复记录事件。
+按当前游戏、账号、协议版本取得真实选择。每次冷启动、退出、换号和协议升级后重新核对，未选择的用途传 `false`。修改选择时一次提交三项当前值。兼容的两参数 `setConsent(firebase:adjust:)` 会把诊断设为关闭。不要重放未授权期间的事件。
+
+```swift
+NicePlay.analytics.setConsent(firebase: basicAllowed, adjust: attributionAllowed,
+                              diagnostics: diagnosticsAllowed)
+// 以下调用放在前台单独的用户操作中。不要接在启动或同意表单之后自动执行。
+let allowed = await NicePlay.privacy.requestTrackingAuthorization()
+```
+
+ATT 只在协议与必要 UMP 完成、归因已单独同意、本次在线配置有效、`attEnabled` 开启、已写有效用途说明且系统未决定时才弹。关闭 `attEnabled` 只关闭 NicePlay 的请求入口。已有宿主或 UMP 负责申请时只留一个入口。拒绝、受限、未决定均不启用普通 Adjust，不读取或绑定 ADID，不提交个人归因和收入。回前台会复核系统状态。正向绑定另传 `attAuthorized: true`，撤回只提交选择和版本，离线失败后按原玩家重试。设备安装号仍通过签名请求头标识本机绑定。
+
+#### 可选 Firebase 宿主集成
+
+宿主自行集成 Firebase。优先使用不采集 IDFA 的依赖，关闭自动初始化的其他插件，核对自动事件、受众、关联导出与广告共享设置。每次冷启动都须遵循下列步骤。[Firebase 的采集开关](https://firebase.google.com/docs/analytics/configure-data-collection?platform=ios)和[同意设置](https://developers.google.com/tag-platform/security/guides/app-consent?platform=ios)会跨启动保留，不能只改 plist。
+
+1. 检查最终应用 Info.plist。以下九项必须都是布尔 `false`，不能写成字符串。示例工程的 `Demo/project.yml` 已设置这些默认值，未打包 Firebase。
+
+```text
+FIREBASE_ANALYTICS_COLLECTION_ENABLED
+FirebaseCrashlyticsCollectionEnabled
+GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE
+GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_STORAGE
+GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_USER_DATA
+GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS
+GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED
+FirebaseAutomaticScreenReportingEnabled
+GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED
+```
+
+2. `NicePlay.initialize` 成功后、任何 Firebase 默认应用配置前，主线程调用一次 `let prepared = NicePlay.prepareFirebaseForStartup()`。返回 `false` 时不要配置 Firebase，核对依赖、启动顺序和默认值。不要在接入前已启用的第三方自动采集上直接叠加本流程。
+3. 完成 `start`、登录，传入三项授权。只有准备成功、当前用户授权基础统计或诊断、适用的地区流程完成时，宿主才首次配置 Firebase 并立即通知 SDK。以下代码要求已导入 `FirebaseCore`。配置完成后修改授权只需调用 `setConsent`。
+
+```swift
+let privacy = NicePlay.privacy!
+let ready = !NicePlay.initConfig.privacy.consentEnabled || privacy.canRequestAds
+if prepared && ready && privacy.isAgreementAccepted && (basicAllowed || diagnosticsAllowed) {
+    FirebaseApp.configure()
+    NicePlay.analytics.firebaseDidConfigure()
+}
+```
+
+- 选择基础统计后，ATT 未授权也可启用分析存储。广告存储、广告用户数据和广告个性化始终拒绝。NicePlay 只向 Firebase 转发白名单事件，购买仅转发生命周期事件名，不传金额、订单、玩家或角色标识，不转发广告事件。升级仅附有效等级。宿主 `analytics.onEvent` 也需基础统计同意，可单独接收已过滤的内置事件，包括购买和广告，不要求安装 Firebase。登录、支付与发货业务回调独立。
+- 仅在单独同意诊断、已在线登录且宿主集成符合要求时，才给 Crashlytics 设置当前账号标识。宿主调用 `reportError` 时附加一条不含原始消息的固定错误记录。撤回清除标识。SDK 不打开持久自动上传，不批量发送历史崩溃报告。宿主须按报告产生时的实际授权处理本地报告，核对迁移前的持久开关。参见 [Crashlytics 的选择性上报](https://firebase.google.com/docs/crashlytics/ios/customize-crash-reports)。
+
+#### Adjust 和聚合归因
+
+当前只允许授权后的 Adjust 管理 SKAdNetwork 转化值。关闭 Firebase 的 SKAdNetwork 自动注册，避免宿主重复更新。同一应用只配置一个更新方。未获 ATT 时不启动普通 Adjust，也不通过替代标识关联玩家。受限模式、独立聚合回传和 Apple Ads 数据须经供应商与真机验收后另行启用。
 
 - 云端按平台和环境配置。启动响应缺少 `adjust`、云端禁用、配置无效或环境不一致时停止转发。
 - `NicePlay.analytics.onAttributionChanged` 接收异步快照，`attribution` 与 `adid` 可用于读取当前值。未授权或尚未取得时可能为空。
