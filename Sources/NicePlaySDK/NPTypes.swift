@@ -8,6 +8,8 @@ public struct NicePlayOptions {
     /// NICEPLAY 服务地址，如 https://sdk.example.com
     public var baseURL: String
     public var appId: String
+    /// 仅在明确知道旧版游戏使用的地址时填写。只迁移同一游戏同一服务的旧游客号。
+    public var legacyStorageBaseUrl = ""
     /// 客户端密钥（appKey）。不要把服务端密钥 serverSecret 放进客户端。
     public var appKey: String
 

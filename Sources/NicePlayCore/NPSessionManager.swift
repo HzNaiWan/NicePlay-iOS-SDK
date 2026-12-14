@@ -67,9 +67,15 @@ public final class NPSessionManager: @unchecked Sendable {
         } catch let error as NPError {
             guard error.isNetwork else { throw error }
             if let cached = cachedUser(), cached.authType == NPAuthType.guest { return setCurrent(cached.with(offline: true, loginReason: NPLoginReason.auto)) }
-            return setCurrent(NPUser(userId: "", token: "", expireAt: 0, authType: NPAuthType.guest, newUser: false,
-                                     binds: [NPBind(authType: NPAuthType.guest, nickname: "", avatar: "")], offline: true))
+            return offlineGuest()
         }
+    }
+
+    /// 本地没有可验证的启动配置时，先允许匿名离线游玩。不发网络请求，不恢复旧令牌。
+    public func offlineGuest() -> NPUser {
+        api.client.token = nil
+        return setCurrent(NPUser(userId: "", token: "", expireAt: 0, authType: NPAuthType.guest, newUser: false,
+                                 binds: [NPBind(authType: NPAuthType.guest, nickname: "", avatar: "")], offline: true))
     }
 
     public func loginThird(_ credential: NPCredential) async throws -> NPUser { save(try await api.loginThird(credential)) }

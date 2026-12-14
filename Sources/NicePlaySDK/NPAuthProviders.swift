@@ -18,6 +18,7 @@ enum NPAuthProviders {
     static let supported: Set<String> = [NPAuthType.apple, NPAuthType.google, NPAuthType.facebook, NPAuthType.tiktok]
 
     private static var appleSession: AppleSession?
+    private static var facebookStarted = false
 
     static func signIn(_ channel: NPLoginChannel, from presenter: UIViewController, options: NicePlayOptions) async throws -> NPCredential {
         switch channel.channel {
@@ -110,6 +111,7 @@ enum NPAuthProviders {
     /// 一律用 Facebook 的“受限登录”：返回一个身份令牌交给服务器校验，不依赖玩家是否允许跟踪。
     /// （普通登录在玩家拒绝跟踪时拿到的访问令牌不能用于服务器校验。）
     private static func facebook(_ presenter: UIViewController) async throws -> NPCredential {
+        guard facebookStarted else { throw NPError(NPErrorCode.provider, "FACEBOOK: login not configured") }
         let nonce = NPClient.randomHex(16)
         guard let configuration = LoginConfiguration(permissions: ["public_profile"], tracking: .limited, nonce: nonce) else {
             throw NPError(NPErrorCode.provider, "FACEBOOK: invalid login configuration")
@@ -161,17 +163,19 @@ enum NPAuthProviders {
     // MARK: 应用生命周期转发
 
     static func didFinishLaunching(_ application: UIApplication, _ launchOptions: [UIApplication.LaunchOptionsKey: Any]?) {
+        guard !facebookStarted else { return }
         ApplicationDelegate.shared.application(application, didFinishLaunchingWithOptions: launchOptions)
+        facebookStarted = true
     }
 
     static func open(_ url: URL, application: UIApplication, options: [UIApplication.OpenURLOptionsKey: Any]) -> Bool {
         if GIDSignIn.sharedInstance.handle(url) { return true }
         if TikTokURLHandler.handleOpenURL(url) { return true }
-        return ApplicationDelegate.shared.application(application, open: url, options: options)
+        return facebookStarted && ApplicationDelegate.shared.application(application, open: url, options: options)
     }
 
     static func signOutProviders() {
         GIDSignIn.sharedInstance.signOut()
-        LoginManager().logOut()
+        if facebookStarted { LoginManager().logOut() }
     }
 }

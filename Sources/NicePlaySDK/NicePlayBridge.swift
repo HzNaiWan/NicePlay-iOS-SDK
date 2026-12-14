@@ -13,16 +13,18 @@ public enum NicePlayBridge {
     public typealias EventHandler = (_ name: String, _ payload: String) -> Void
 
     static var onResult: ResultHandler?
-    static var onEvent: EventHandler?
+    private static var eventHandler: EventHandler?
+    private static var onEvent: EventHandler? { active ? eventHandler : nil }
     private static var urlObserver: NSObjectProtocol?
+    private static var active = false
 
     public static func setHandlers(onResult: ResultHandler?, onEvent: EventHandler?) {
         self.onResult = onResult
-        self.onEvent = onEvent
+        self.eventHandler = onEvent
     }
 
     /// 初始化，对应 `NicePlay.initialize`。`optionsJson` 的字段：baseUrl、appId、appKey（必填），
-    /// adjustAppToken、adjustSandbox、adjustPurchaseEventToken、googleClientId、autoGuestLogin、debug、region、
+    /// adjustAppToken、adjustSandbox、adjustPurchaseEventToken、googleClientId、autoGuestLogin、debug、region、legacyStorageBaseUrl、
     /// adjustEventTokens（事件名到令牌的对象）（可选）。
     public static func initialize(optionsJson: String) {
         let json = parse(optionsJson)
@@ -32,12 +34,14 @@ public enum NicePlayBridge {
         options.adjustPurchaseEventToken = json["adjustPurchaseEventToken"] as? String ?? ""
         options.googleClientID = json["googleClientId"] as? String ?? ""
         options.autoGuestLogin = json["autoGuestLogin"] as? Bool ?? true
+        options.legacyStorageBaseUrl = json["legacyStorageBaseUrl"] as? String ?? ""
         options.debug = json["debug"] as? Bool ?? false
         options.region = json["region"] as? String ?? ""
         if let tokens = json["adjustEventTokens"] as? [String: Any] {
             for (name, token) in tokens { if let token = token as? String, !token.isEmpty { options.adjustEventTokens[name] = token } }
         }
-        NicePlay.initialize(options)
+        active = NicePlay.initialize(options)
+        guard active else { return }
         NicePlay.onLogin = { user in onEvent?("login", string(userJSON(user))) }
         NicePlay.onLogout = { onEvent?("logout", "{}") }
         NicePlay.onBindingsChanged = { user in onEvent?("bindingsChanged", string(userJSON(user))) }
@@ -54,6 +58,7 @@ public enum NicePlayBridge {
 
     /// 不需要等待的查询，直接返回 JSON 字符串。未知的方法返回空对象。
     public static func query(_ method: String, argsJson: String?) -> String {
+        guard active else { return "{}" }
         let args = parse(argsJson)
         switch method {
         case "currentUser": return NicePlay.currentUser.map { string(userJSON($0)) } ?? "{}"
@@ -76,15 +81,18 @@ public enum NicePlayBridge {
     /// 异步调用。结果通过 `onResult` 回传，每次调用恰好回传一次。
     public static func invoke(requestId id: Int32, method: String, argsJson: String?) {
         let args = parse(argsJson)
+        let reply = onResult
         Task { @MainActor in
             do {
-                guard NicePlay.pay != nil else { throw NPError(NPErrorCode.notInitialized, "Call init first") }
-                onResult?(id, 0, string(try await dispatch(method, args)))
+                guard active, NicePlay.pay != nil else { throw NPError(NPErrorCode.notInitialized, "Call init with valid options first, restart to switch games") }
+                let result = try await dispatch(method, args)
+                guard active else { throw NPError(NPErrorCode.notInitialized, "Initialization changed") }
+                reply?(id, 0, string(result))
             } catch let error as NPError {
                 // 0 留给“成功”，万一错误码是 0 就按“看不懂的返回”处理
-                onResult?(id, Int32(error.code == 0 ? NPErrorCode.badResponse : error.code), error.message)
+                reply?(id, Int32(error.code == 0 ? NPErrorCode.badResponse : error.code), error.message)
             } catch {
-                onResult?(id, Int32(NPErrorCode.badResponse), "\(method): \(error.localizedDescription)")
+                reply?(id, Int32(NPErrorCode.badResponse), "\(method): \(error.localizedDescription)")
             }
         }
     }
@@ -172,6 +180,13 @@ public enum NicePlayBridge {
         case "privacy.openTerms": return ["value": NicePlay.privacy.openTerms()]
         case "privacy.openSupport": return ["value": NicePlay.privacy.openSupport()]
 
+        case "analytics.setConsent":
+            func granted(_ value: Any?) -> Bool {
+                guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+                return flag.boolValue
+            }
+            NicePlay.analytics.setConsent(firebase: granted(args["firebase"]), adjust: granted(args["adjust"]))
+            return [:]
         case "analytics.trackEvent":
             let params = (args["params"] as? [String: Any])?.mapValues { text($0) }
             NicePlay.analytics.trackEvent(try required("eventToken"), params: params)

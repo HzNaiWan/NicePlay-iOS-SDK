@@ -1,0 +1,94 @@
+import Foundation
+import XCTest
+@testable import NicePlayCore
+
+final class StartupPolicyTests: XCTestCase {
+    func testScopeMatchesAndroidAndDoesNotMixGamesOrEnvironments() throws {
+        let prod = try XCTUnwrap(NPStorageScope(appId: "10001", baseURL: "https://api.example.com/game///"))
+        XCTAssertEqual(prod.digest, "d0519b248de0e8223f90ba87dc88dae67380a6056cb115bd8e9b6e51bda48773")
+        XCTAssertEqual(prod, NPStorageScope(appId: "10001", baseURL: "https://api.example.com/game"))
+        XCTAssertNil(NPStorageScope(appId: "10001\nx", baseURL: prod.baseURL))
+        XCTAssertNil(NPStorageScope(appId: prod.appId, baseURL: "https://bad:password@example.com"))
+        let suite = "niceplay.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("old", forKey: "niceplay.np.init")
+        defaults.set("older", forKey: "runeplay.rp.init")
+        let stored = NPDefaultsStore(defaults: defaults, prefix: prod.defaultsPrefix)
+        XCTAssertNil(stored.string("np.init"))
+        let id = prod.installationId(in: stored)
+        XCTAssertEqual(prod.installationId(in: stored), id)
+        stored.set("np.init", "current")
+        for other in [NPStorageScope(appId: "10002", baseURL: prod.baseURL),
+                      NPStorageScope(appId: prod.appId, baseURL: "https://test.example.com/game"),
+                      NPStorageScope(appId: prod.appId, baseURL: "https://api.example.com/other")] {
+            let scope = try XCTUnwrap(other)
+            XCTAssertNotEqual(scope.keychainService, prod.keychainService)
+            let isolated = NPDefaultsStore(defaults: defaults, prefix: scope.defaultsPrefix)
+            XCTAssertNil(isolated.string("np.init"))
+            XCTAssertNotEqual(scope.installationId(in: isolated), id)
+        }
+        XCTAssertEqual(stored.string("np.init"), "current")
+        XCTAssertEqual(defaults.string(forKey: "niceplay.np.init"), "old")
+    }
+
+    func testGuestImportRequiresKnownMatchingOriginAndGame() throws {
+        let scope = try XCTUnwrap(NPStorageScope(appId: "10001", baseURL: "https://api.example.com/"))
+        let good = #"{"appId":"10001"}"#
+        XCTAssertTrue(scope.permitsGuestImport(from: scope.baseURL + "/", legacyConfig: good))
+        XCTAssertFalse(scope.permitsGuestImport(from: "", legacyConfig: good))
+        XCTAssertFalse(scope.permitsGuestImport(from: "https://test.example.com", legacyConfig: good))
+        for json in [nil, "{}", "not JSON", #"{"appId":"10002"}"#] {
+            XCTAssertFalse(scope.permitsGuestImport(from: scope.baseURL, legacyConfig: json))
+            XCTAssertNil(scope.cachedConfig(json))
+        }
+    }
+
+    func testConsentCombinationsAndRevocation() {
+        // 启动、协议、UMP 开关/有效更新/广告许可、ATT、两个独立授权，共 256 种组合。
+        for mask in 0..<256 {
+            func has(_ bit: Int) -> Bool { (mask & (1 << bit)) != 0 }
+            let decision = NPStartupPolicy(started: has(0), agreementAccepted: has(1), umpRequired: has(2),
+                                          umpUpdated: has(3), umpCanRequestAds: has(4), trackingAuthorized: has(5),
+                                          firebaseConsent: has(6), adjustConsent: has(7))
+            let allowed = has(0) && has(1) && (!has(2) || (has(3) && has(4)))
+            XCTAssertEqual(decision.canRequestAds, allowed, "mask \(mask)")
+            XCTAssertEqual(decision.firebase, allowed && has(5) && has(6), "mask \(mask)")
+            XCTAssertEqual(decision.adjust, allowed && has(5) && has(7), "mask \(mask)")
+            XCTAssertEqual(decision.forwardTCF, decision.adjust && has(2), "mask \(mask)")
+        }
+    }
+
+    func testFreshAndRepeatedInitOmitTokenAndInstallationId() async throws {
+        let transport = FakeTransport()
+        let api = newAPI(transport)
+        transport.ok("/init", #"{"appId":"10001"}"#)
+        transport.ok("/sample", "{}")
+        _ = try await api.initConfig()
+        api.client.token = "active-session"
+        api.client.deviceId = "scoped-installation"
+        _ = try await api.initConfig()
+        for request in transport.requests {
+            XCTAssertNil(request.headers["X-NP-DeviceId"])
+            XCTAssertNil(request.headers["X-NP-Token"])
+        }
+        _ = try await api.client.call("GET", "/sample")
+        XCTAssertEqual(transport.requests.last?.headers["X-NP-DeviceId"], "scoped-installation")
+        XCTAssertEqual(transport.requests.last?.headers["X-NP-Token"], "active-session")
+    }
+
+    func testWithoutStartupPolicyGuestUsesNoTransportOrStoredToken() {
+        let transport = FakeTransport()
+        let api = newAPI(transport)
+        api.client.token = "old-session"
+        let store = NPMemoryStore()
+        store.set(NPSessionManager.keyUser, userJSON())
+        let session = NPSessionManager(api: api, store: store)
+        let user = session.offlineGuest()
+        XCTAssertTrue(user.offline)
+        XCTAssertTrue(user.token.isEmpty)
+        XCTAssertNil(api.client.token)
+        XCTAssertTrue(transport.requests.isEmpty)
+        XCTAssertNotNil(session.cachedUser())
+    }
+}

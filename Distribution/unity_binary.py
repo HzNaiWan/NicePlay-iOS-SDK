@@ -1,0 +1,172 @@
+"""Package a managed runtime with the actual Android and iOS release binaries."""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import tarfile
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+from binary import (ROOT, UNITY, VERSION, OUTPUT, XC, SDK, PODSPEC, require, text, write,
+                    copy_file, digest, sums, slices, run, verify_versions)
+
+MAVEN = ROOT / "niceplay-android/build/4.0/repository/com/niceplay"
+ARCHIVE = f"com.niceplay.sdk-{VERSION}.tgz"
+CORE = ("NicePlaySDK.cs", "NicePlayModels.cs", "Internal/NicePlayJson.cs", "Internal/NicePlayBridge.cs")
+GLUE = ("Runtime/Internal/NativeAdapters.cs", "Runtime/NicePlaySettings.cs",
+        "Runtime/NicePlay.Runtime.asmdef", "Editor/NicePlay.Editor.asmdef",
+        "Editor/NicePlaySettingsEditor.cs", "Editor/NicePlayAndroidPostProcess.cs",
+        "Editor/NicePlayIOSPostProcess.cs", "Editor/NicePlayDependencies.xml")
+DLL = "NicePlay.Core.dll"
+
+
+def editor(unity: Path, cwd: Path, *args):
+    run(cwd, str(unity), "-batchmode", "-nographics", "-quit", "-logFile", "-", *args)
+
+
+def compile_managed(unity: Path, work: Path):
+    # Fresh editor project, with no game settings or Editor scripts. All native
+    # bindings compile in the host's NicePlay.Runtime asmdef for its actual platform.
+    project = work / "Compile"
+    editor(unity, work, "-createProject", str(project))
+    core = project / "Assets/Core"
+    for file in CORE:
+        copy_file(UNITY / "Runtime" / file, core / file)
+    write(core / "NicePlay.Core.asmdef", json.dumps({"name": "NicePlay.Core"}))
+    write(core / "Friend.cs", '[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("NicePlay.Runtime")]\n')
+    editor(unity, work, "-projectPath", str(project))
+    dll = project / "Library/ScriptAssemblies" / DLL
+    require(dll.is_file() and dll.read_bytes().startswith(b"MZ"), "Missing managed SDK assembly")
+    return dll
+
+
+def verify_import(unity: Path, work: Path, tgz: Path):
+    project = work / "Consumer"
+    editor(unity, work, "-createProject", str(project))
+    manifest = project / "Packages/manifest.json"
+    data = json.loads(text(manifest))
+    data["dependencies"]["com.niceplay.sdk"] = tgz.as_uri()
+    write(manifest, json.dumps(data))
+    copy_file(UNITY / "Samples~/Demo/NicePlayDemo.cs", project / "Assets/NicePlayDemo.cs")
+    editor(unity, work, "-projectPath", str(project))
+    for name in ("NicePlay.Runtime", "NicePlay.Editor", "Assembly-CSharp"):
+        require((project / f"Library/ScriptAssemblies/{name}.dll").is_file(), f"Import missing {name}")
+
+
+def plugin_meta(name: str, managed=False):
+    guid = hashlib.sha256(("niceplay-4/" + name).encode("ascii")).hexdigest()[:32]
+    return f"""fileFormatVersion: 2
+guid: {guid}
+PluginImporter:
+  externalObjects: {{}}
+  serializedVersion: 2
+  isPreloaded: 0
+  isOverridable: 0
+  isExplicitlyReferenced: 0
+  validateReferences: 1
+  platformData:
+  - first:
+      Any:
+    second:
+      enabled: {int(managed)}
+      settings: {{}}
+  - first:
+      Android: Android
+    second:
+      enabled: 1
+      settings: {{}}
+"""
+
+
+def prep_pods(spec: Path, xml: Path):
+    pins = dict(re.findall(r"s\.dependency '([^']+)', '([\w.-]+)'", text(spec)))
+    tree = ET.parse(xml)
+    nodes = tree.findall("./iosPods/iosPod")
+    require(pins and set(pins) == {n.attrib["name"] for n in nodes},
+            "CocoaPods pins missing or SDK and EDM4U dependencies differ")
+    for node in nodes:
+        node.set("version", pins[node.attrib["name"]])
+    tree.write(xml, encoding="utf-8", xml_declaration=True)
+
+
+def check_android(aar: Path, jar: Path):
+    with zipfile.ZipFile(aar) as bundle:
+        with zipfile.ZipFile(BytesIO(bundle.read("classes.jar"))) as compiled:
+            bridge = "com/niceplay/sdk/bridge/NicePlayBridge.class"
+            require(bridge in compiled.namelist(), "Android bridge missing from AAR")
+            code = compiled.read(bridge)
+            require(all(key in code for key in (b"analytics.setConsent", b"legacyStorageBaseUrl")),
+                    "Android bridge lacks the 4.0 consent or migration contract")
+    with zipfile.ZipFile(jar) as core:
+        require("com/niceplay/sdk/core/NpClient.class" in core.namelist(), "Missing Android core JAR")
+
+
+def stage(directory: Path, dll: Path, ios: Path, maven: Path):
+    require(text(ios / "SHA256SUMS") == sums(ios), "iOS checksums failed")
+    require(f"s.version = '{VERSION}'" in text(ios / PODSPEC.name), "iOS delivery version mismatch")
+    libs = slices(ios / XC)
+    aar = maven / f"niceplay-sdk/{VERSION}/niceplay-sdk-{VERSION}.aar"
+    jar = maven / f"niceplay-core/{VERSION}/niceplay-core-{VERSION}.jar"
+    check_android(aar, jar)
+    for file in GLUE + ("package.json",):
+        for suffix in ("", ".meta"):
+            copy_file(UNITY / (file + suffix), directory / (file + suffix))
+    for folder in ("Editor", "Runtime", "Runtime/Internal", "Plugins", "Plugins/Android"):
+        copy_file(UNITY / (folder + ".meta"), directory / (folder + ".meta"))
+    demo = "Samples~/Demo/NicePlayDemo.cs"
+    copy_file(UNITY / demo, directory / demo)
+    prep_pods(ios / PODSPEC.name, directory / "Editor/NicePlayDependencies.xml")
+    for variant, source in libs.items():
+        copy_file(source / SDK, directory / f"Native~/{variant}/libNicePlaySDK.a")
+    for source, name in ((dll, f"Runtime/{DLL}"), (aar, "Plugins/Android/niceplay-sdk.aar"),
+                         (jar, "Plugins/Android/niceplay-core.jar")):
+        copy_file(source, directory / name)
+        write(directory / (name + ".meta"), plugin_meta(name, source == dll))
+
+
+def archive(directory: Path, target: Path):
+    # Exclude the host's uid, absolute paths and build time from package metadata.
+    with target.open("xb") as stream, gzip.GzipFile(fileobj=stream, filename="", mode="wb", mtime=0) as gz:
+        with tarfile.open(mode="w", fileobj=gz) as output:
+            for file in sorted(directory.rglob("*")):
+                if file.is_dir():
+                    continue
+                relative = file.relative_to(directory).as_posix()
+                require(file.is_file() and not file.is_symlink(), f"Unexpected path: {relative}")
+                require(file.suffix != ".swift" and
+                        (file.suffix != ".cs" or relative in GLUE or relative == "Samples~/Demo/NicePlayDemo.cs"),
+                        f"Unexpected implementation source: {relative}")
+                info = tarfile.TarInfo("package/" + relative)
+                info.size = file.stat().st_size
+                with file.open("rb") as content:
+                    output.addfile(info, content)
+
+
+def build_unity():
+    verify_versions()
+    unity = Path(os.environ.get("UNITY_EDITOR", "")).resolve()
+    require(unity.is_file(), "Set UNITY_EDITOR to the Unity executable")
+    target = UNITY / "dist" / ARCHIVE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    require(not target.exists(), f"Output already exists. Archive it first: {target}")
+    require((OUTPUT / "SHA256SUMS").is_file() and MAVEN.is_dir(), "Build iOS and Android first")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        dll = compile_managed(unity, work)
+        stage(work / "package", dll, OUTPUT, MAVEN)
+        archive(work / "package", work / ARCHIVE)
+        verify_import(unity, work, work / ARCHIVE)
+        shutil.move(str(work / ARCHIVE), target)
+    write(target.with_name(ARCHIVE + ".sha256"), f"{digest(target)}  {ARCHIVE}\n")
+    print(target)
+
+
+if __name__ == "__main__":
+    build_unity()

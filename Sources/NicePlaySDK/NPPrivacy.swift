@@ -15,6 +15,9 @@ public final class NPPrivacy {
     var config = NPPrivacyConfig(json: nil)
     /// 同意流程结束后的通知（包括玩家在“隐私设置”里改了选择），SDK 用它更新 Adjust。
     var onConsentChanged: (() -> Void)?
+    private var umpUpdated = false
+    private var consentGeneration = 0
+    var started = false
 
     /// 协议同意状态变了。参数表示是不是玩家刚同意了协议（false 是只改了推送同意）。SDK 用它记事件、同步给服务器。
     var onAgreementChanged: ((Bool) -> Void)?
@@ -25,8 +28,14 @@ public final class NPPrivacy {
         self.region = region
     }
 
-    /// 是否可以请求广告。没开同意流程时始终为 true。
-    public var canRequestAds: Bool { !config.consentEnabled || ConsentInformation.shared.canRequestAds }
+    /// 启动和协议流程成功后，如启用 UMP，还需要本轮更新成功且 UMP 允许请求。
+    public var canRequestAds: Bool { policy(firebase: false, adjust: false).canRequestAds }
+
+    func policy(firebase: Bool, adjust: Bool) -> NPStartupPolicy {
+        NPStartupPolicy(started: started, agreementAccepted: isAgreementAccepted, umpRequired: config.consentEnabled,
+                        umpUpdated: umpUpdated, umpCanRequestAds: umpUpdated && ConsentInformation.shared.canRequestAds,
+                        trackingAuthorized: isTrackingAuthorized, firebaseConsent: firebase, adjustConsent: adjust)
+    }
 
     /// 玩家所在地区是否要求提供“隐私设置”入口（欧盟、英国等）。为 true 时游戏的设置界面必须有一个按钮调用 `showPrivacyOptions`。
     public var isPrivacyOptionsRequired: Bool {
@@ -82,7 +91,11 @@ public final class NPPrivacy {
 
     /// 走 Google 的数据使用同意流程：需要时弹出同意表单，不需要时直接结束。任何失败都不阻塞游戏。
     public func requestConsent(from presenter: UIViewController? = nil) async {
-        guard config.consentEnabled else { return }
+        guard config.consentEnabled, isAgreementAccepted else { return }
+        consentGeneration += 1
+        let generation = consentGeneration
+        umpUpdated = false
+        onConsentChanged?()
         let parameters = RequestParameters()
         if debug { parameters.debugSettings = DebugSettings() }
         // 网络很差时可能迟迟没有结果，最多等 8 秒就继续（表单已经显示出来时会一直等玩家操作），下次启动再试
@@ -104,9 +117,12 @@ public final class NPPrivacy {
             group.cancelAll()
             return first
         }
+        guard generation == consentGeneration else { return }
         if updated {
             do {
                 try await ConsentForm.loadAndPresentIfRequired(from: NPDialogs.top(from: presenter))
+                guard generation == consentGeneration else { return }
+                umpUpdated = true
             } catch {
                 NPLog.d("Consent form: \(error.localizedDescription)")
             }
@@ -116,7 +132,7 @@ public final class NPPrivacy {
 
     /// 系统的“允许跟踪”询问。只在后台开启、玩家还没回答过、并且游戏的 Info.plist 里写了用途说明时才弹。
     public func requestTracking() async {
-        guard config.attEnabled, ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
+        guard config.attEnabled, isAgreementAccepted, ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { return }
         guard Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") != nil else {
             NPLog.w("NSUserTrackingUsageDescription is missing in Info.plist, skipping the tracking prompt")
             return
@@ -124,12 +140,20 @@ public final class NPPrivacy {
         // 应用不在前台时系统不会显示这个询问
         await waitUntilActive()
         _ = await ATTrackingManager.requestTrackingAuthorization()
+        onConsentChanged?()
     }
 
     /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
     public func showPrivacyOptions(from presenter: UIViewController? = nil) async {
+        guard config.consentEnabled, isAgreementAccepted else { return }
+        consentGeneration += 1
+        let generation = consentGeneration
+        umpUpdated = false
+        onConsentChanged?()
         do {
             try await ConsentForm.presentPrivacyOptionsForm(from: NPDialogs.top(from: presenter))
+            guard generation == consentGeneration else { return }
+            umpUpdated = true
         } catch {
             NPLog.d("Privacy options: \(error.localizedDescription)")
         }

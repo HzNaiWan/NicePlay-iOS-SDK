@@ -16,6 +16,9 @@ public final class NPAds: NSObject {
     private let currentUserId: () -> String
 
     private var started = false
+    private var generation = 0
+    private var mobileAdsStarting = false
+    private var mobileAdsReady = false
     private var rewarded: RewardedAd?
     private var interstitial: InterstitialAd?
     private var loadingRewarded = false
@@ -53,8 +56,8 @@ public final class NPAds: NSObject {
 
     /// 记下首次启动时间（新手保护按它计时），并在允许时初始化广告 SDK。由 SDK 在同意流程结束后调用。
     func start() {
-        policy.installTime()
         guard !started, config.enabled else { return }
+        policy.installTime()
         guard Bundle.main.object(forInfoDictionaryKey: "GADApplicationIdentifier") != nil else {
             // 缺这一项时 Google 的 SDK 会直接让应用崩溃，这里拦下来
             NPLog.w("GADApplicationIdentifier is missing in Info.plist, ads are disabled")
@@ -62,10 +65,29 @@ public final class NPAds: NSObject {
             return
         }
         started = true
-        if !config.testDeviceIds.isEmpty { MobileAds.shared.requestConfiguration.testDeviceIdentifiers = config.testDeviceIds }
+        MobileAds.shared.requestConfiguration.testDeviceIdentifiers = config.testDeviceIds
+        if mobileAdsReady { preload(); return }
+        guard !mobileAdsStarting else { return }
+        mobileAdsStarting = true
         MobileAds.shared.start { [weak self] _ in
-            Task { @MainActor in self?.preload() }
+            Task { @MainActor in
+                self?.mobileAdsStarting = false
+                self?.mobileAdsReady = true
+                self?.preload()
+            }
         }
+    }
+
+    /// 权限刷新时丢弃上次授权下的素材和请求。正在展示的广告可以正常结算。
+    func invalidateConsent() {
+        generation += 1
+        started = false
+        rewarded = nil
+        interstitial = nil
+        loadingRewarded = false
+        loadingInterstitial = false
+        rewardedFailures = 0
+        interstitialFailures = 0
     }
 
     /// 玩家已通过的关卡数。每过一关调用一次，用于新手关卡保护；不调用则按 0 关处理，开了关卡保护的游戏将不会出插屏。
@@ -81,48 +103,59 @@ public final class NPAds: NSObject {
 
     /// 预加载。SDK 会自动调用，游戏一般不用管。
     public func preload() {
-        guard started else { return }
+        guard started, mobileAdsReady else { return }
         loadRewarded()
         if !policy.adsRemoved { loadInterstitial() }
     }
 
     private func loadRewarded() {
-        guard !loadingRewarded, rewarded == nil, !config.rewardedUnitId.isEmpty else { return }
+        guard started, mobileAdsReady, !loadingRewarded, rewarded == nil, !config.rewardedUnitId.isEmpty else { return }
         loadingRewarded = true
+        let ticket = generation
         Task {
+            guard ticket == generation else { return }
             do {
                 let ad = try await RewardedAd.load(with: config.rewardedUnitId, request: Request())
+                guard ticket == generation else { return }
                 loadingRewarded = false
                 rewardedFailures = 0
                 rewarded = ad
                 emit(NPAdEvent.formatRewarded, NPAdEvent.loaded)
             } catch {
+                guard ticket == generation else { return }
                 loadingRewarded = false
                 rewardedFailures += 1
                 reportLoadFailure("REWARDED", error, rewardedFailures)
                 emit(NPAdEvent.formatRewarded, NPAdEvent.loadFailed)
                 try? await Task.sleep(nanoseconds: retryDelay(rewardedFailures))
+                guard ticket == generation else { return }
                 loadRewarded()
             }
         }
     }
 
     private func loadInterstitial() {
-        guard !loadingInterstitial, interstitial == nil, !config.interstitialUnitId.isEmpty, !policy.adsRemoved else { return }
+        guard started, mobileAdsReady, !loadingInterstitial, interstitial == nil, !config.interstitialUnitId.isEmpty, !policy.adsRemoved else { return }
         loadingInterstitial = true
+        let ticket = generation
         Task {
+            guard ticket == generation else { return }
             do {
                 let ad = try await InterstitialAd.load(with: config.interstitialUnitId, request: Request())
+                guard ticket == generation else { return }
                 loadingInterstitial = false
+                guard !policy.adsRemoved else { return }
                 interstitialFailures = 0
                 interstitial = ad
                 emit(NPAdEvent.formatInterstitial, NPAdEvent.loaded)
             } catch {
+                guard ticket == generation else { return }
                 loadingInterstitial = false
                 interstitialFailures += 1
                 reportLoadFailure("INTERSTITIAL", error, interstitialFailures)
                 emit(NPAdEvent.formatInterstitial, NPAdEvent.loadFailed)
                 try? await Task.sleep(nanoseconds: retryDelay(interstitialFailures))
+                guard ticket == generation else { return }
                 loadInterstitial()
             }
         }

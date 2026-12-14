@@ -302,10 +302,27 @@ final class AdPolicyTests: XCTestCase {
 }
 
 final class RulesAndReporterTests: XCTestCase {
+    func testAppleSettlementRequiresPaidOrderBoundToTicket() {
+        let valid: JSON = ["status": 2, "payChannel": "APPLE", "orderId": "1001", "productCode": "coins"]
+        XCTAssertNoThrow(try NPPurchaseRules.validateSettlement(NPOrder(json: valid), expectedOrderId: "1001"))
+        XCTAssertNoThrow(try NPPurchaseRules.validateSettlement(NPOrder(json: valid), expectedOrderId: nil))
+        XCTAssertThrowsError(try NPPurchaseRules.validateSettlement(NPOrder(json: valid), expectedOrderId: "1002"))
+        let changes: [JSON] = [
+            ["status": 1], ["status": 3], ["status": 4], ["payChannel": "GOOGLE"],
+            ["orderId": ""], ["productCode": ""]
+        ]
+        for change in changes {
+            let invalid = NPOrder(json: valid.merging(change) { _, replacement in replacement })
+            XCTAssertThrowsError(try NPPurchaseRules.validateSettlement(invalid, expectedOrderId: nil)) {
+                XCTAssertEqual(($0 as? NPError)?.code, NPErrorCode.badResponse)
+            }
+        }
+    }
+
     func testOnlyInvalidPurchasesAreGivenUp() {
         XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2204, "")), .giveUp)
         XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(2206, "")), .giveUp)
-        for code in [2205, 2207, 2101, NPErrorCode.network, NPErrorCode.badResponse, 1500] {
+        for code in [2205, 2207, 2210, 2101, NPErrorCode.network, NPErrorCode.badResponse, 1500] {
             XCTAssertEqual(NPPurchaseRules.afterVerifyFailure(NPError(code, "")), .retryLater, "code \(code)")
         }
     }

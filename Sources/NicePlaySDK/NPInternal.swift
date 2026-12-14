@@ -10,20 +10,22 @@ enum NPLog {
 
     static func d(_ message: @autoclosure () -> String) {
         guard debug || sink != nil else { return }
-        let text = message()
+        let text = NPRedactor.redact(message())
         if debug { NSLog("[NicePlay] %@", text) }
         sink?("DEBUG", text)
     }
 
     /// 关键流程日志：初始化、登录、接口结果、商品和支付、广告。不受 debug 开关影响，联调和线上排查都靠它。
     static func i(_ message: String) {
-        NSLog("[NicePlay] %@", message)
-        sink?("INFO", message)
+        let text = NPRedactor.redact(message)
+        NSLog("[NicePlay] %@", text)
+        sink?("INFO", text)
     }
 
     static func w(_ message: String) {
-        NSLog("[NicePlay] %@", message)
-        sink?("WARN", message)
+        let text = NPRedactor.redact(message)
+        NSLog("[NicePlay] %@", text)
+        sink?("WARN", text)
     }
 }
 
@@ -31,10 +33,32 @@ enum NPLog {
 /// 其余（配置缓存、广告计数）放 UserDefaults。
 final class NPDeviceStore: NPStore {
     private static let secureKeys: Set<String> = [NPSessionManager.keyGuestId, NPSessionManager.keyUser]
-    private let defaults = NPDefaultsStore()
-    private let service = "com.niceplay.sdk"
+    private let defaults: NPDefaultsStore
+    private let service: String
     private let lock = NSLock()
     private var cache: [String: String] = [:]
+
+    init(scope: NPStorageScope, legacyStorageBaseUrl: String) {
+        defaults = NPDefaultsStore(prefix: scope.defaultsPrefix)
+        service = scope.keychainService
+        guard !legacyStorageBaseUrl.isEmpty else { return }
+        // 从同一版本的配置和钥匙串中成对取值。只复制一次游客号，旧数据保留，
+        // 不读取旧登录令牌、角色、同意记录或购买缓存。
+        let previous = UserDefaults.standard.string(forKey: "niceplay.np.init")
+        let config = previous ?? UserDefaults.standard.string(forKey: "runeplay.rp.init")
+        let key = NPSessionManager.keyGuestId
+        guard scope.permitsGuestImport(from: legacyStorageBaseUrl, legacyConfig: config),
+              read(baseQuery(key)) == nil, read(baseQuery(NPSessionManager.keyUser)) == nil else { return }
+        let old = previous == nil ? baseQuery("rp.guest_id", in: "com.runeplay.sdk") : baseQuery(key, in: "com.niceplay.sdk")
+        guard let guest = read(old), guest.count >= 16 else { return }
+        // 使用全局唯一的钥匙串记录，防止使用另一环境重复认领和删除账号后旧游客复活。
+        let claim = baseQuery("np.4.guest_import", in: "com.niceplay.sdk")
+        guard insert(claim, scope.digest) == errSecSuccess else { return }
+        if insert(baseQuery(key), guest) != errSecSuccess {
+            _ = SecItemDelete(claim as CFDictionary)
+            NPLog.w("Guest import failed")
+        }
+    }
 
     func string(_ key: String) -> String? {
         guard NPDeviceStore.secureKeys.contains(key) else { return defaults.string(key) }
@@ -44,14 +68,7 @@ final class NPDeviceStore: NPStore {
             cache[key] = value
             return value
         }
-        // 0.2.x 及更早的版本存在 com.runeplay.sdk 下、键以 rp. 开头。同一个应用升级上来时搬到新位置，
-        // 游客号和登录状态不会丢
-        let legacy = legacyQuery(key)
-        guard let old = read(legacy) else { return nil }
-        write(key, old)
-        _ = SecItemDelete(legacy as CFDictionary)
-        cache[key] = old
-        return old
+        return nil
     }
 
     private func read(_ base: [String: Any]) -> String? {
@@ -70,29 +87,32 @@ final class NPDeviceStore: NPStore {
         }
         lock.lock(); defer { lock.unlock() }
         cache[key] = value
-        _ = SecItemDelete(legacyQuery(key) as CFDictionary)
         write(key, value)
     }
 
     private func write(_ key: String, _ value: String?) {
         let query = baseQuery(key)
-        _ = SecItemDelete(query as CFDictionary)
-        guard let value = value else { return }
-        var attributes = query
-        attributes[kSecValueData as String] = Data(value.utf8)
-        // 设备重启后、首次解锁前的后台启动也能读到；不随备份迁移到别的设备
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
+        guard let value = value else {
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecSuccess && status != errSecItemNotFound { NPLog.w("Keychain deletion failed: \(status)") }
+            return
+        }
+        let changes = [kSecValueData as String: Data(value.utf8)]
+        var status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        if status == errSecItemNotFound { status = insert(query, value) }
         if status != errSecSuccess { NPLog.w("Keychain write failed: \(status)") }
     }
 
-    private func legacyQuery(_ key: String) -> [String: Any] {
-        let account = key.hasPrefix("np.") ? "rp." + key.dropFirst(3) : key
-        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.runeplay.sdk", kSecAttrAccount as String: account]
+    private func insert(_ query: [String: Any], _ value: String) -> OSStatus {
+        var attributes = query
+        attributes[kSecValueData as String] = Data(value.utf8)
+        // 设备重启首次解锁后可供后台任务读取，不随备份迁移。
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(attributes as CFDictionary, nil)
     }
 
-    private func baseQuery(_ key: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+    private func baseQuery(_ key: String, in namespace: String? = nil) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: namespace ?? service, kSecAttrAccount as String: key]
     }
 }
 
@@ -106,9 +126,6 @@ enum NPDevice {
             pointer.withMemoryRebound(to: CChar.self, capacity: Int(_SYS_NAMELEN)) { String(cString: $0) }
         }
     }
-
-    /// 设备标识只用于风控和排查，用系统给每个开发商单独生成的标识，不是广告标识。
-    @MainActor static var vendorId: String { UIDevice.current.identifierForVendor?.uuidString ?? "" }
 
     static var language: String { Locale.preferredLanguages.first ?? "en" }
 

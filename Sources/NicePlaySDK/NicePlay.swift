@@ -14,6 +14,10 @@ public enum NicePlay {
     private static let keyInit = "np.init"
 
     private static var options: NicePlayOptions!
+    private static var storageScope: NPStorageScope!
+    private static var initializeLoginProvider: (() -> Void)?
+    private static var previousTrackingAuthorization: Bool?
+    private static var resumeAutomaticLogin = false
     private static var store: NPDeviceStore!
     private static var api: NPAPI!
     private static var session: NPSessionManager!
@@ -57,15 +61,26 @@ public enum NicePlay {
     /// 设备上的游客标识。离线游客还没有玩家 ID 时，游戏可以用它作为本地存档的键。
     public static var guestId: String { initialized ? session.guestId : "" }
 
-    /// 应用启动时调用。只创建对象、读本地缓存，不联网、不弹窗。重复调用无效。
-    public static func initialize(_ options: NicePlayOptions, application: UIApplication? = nil, launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) {
-        guard !initialized else { return }
+    /// 同一游戏和服务重复初始化返回 true。无效配置或试图热切换游戏、服务会返回 false，切换需重启应用。
+    @discardableResult
+    public static func initialize(_ options: NicePlayOptions, application: UIApplication? = nil, launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        guard let scope = NPStorageScope(appId: options.appId, baseURL: options.baseURL), !options.appKey.isEmpty else {
+            NPLog.w("Invalid NicePlay initialization options")
+            return false
+        }
+        if initialized {
+            guard scope == storageScope else {
+                NPLog.w("Changing appId or baseURL requires an application restart")
+                return false
+            }
+            return true
+        }
+        storageScope = scope
         self.options = options
         NPLog.debug = options.debug
-        let store = NPDeviceStore()
+        let store = NPDeviceStore(scope: scope, legacyStorageBaseUrl: options.legacyStorageBaseUrl)
         self.store = store
         var config = NPConfig(baseURL: options.baseURL, appId: options.appId, appKey: options.appKey)
-        config.deviceId = NPDevice.vendorId
         config.country = NPDevice.country
         config.language = NPDevice.language
         let client = NPClient(config: config)
@@ -85,7 +100,8 @@ public enum NicePlay {
         roles = NPRoleTracker(api: api, store: store)
         analytics = NPAnalytics(options: options)
         privacy = NPPrivacy(agreement: agreement, debug: options.debug) { options.region.isEmpty ? NPDevice.country : options.region }
-        privacy.onConsentChanged = { analytics.sendConsentToAdjust() }
+        privacy.onConsentChanged = { applyPermissions(resetAds: true) }
+        analytics.onConsentChanged = { applyPermissions() }
         privacy.onAgreementChanged = { accepted in
             if accepted { analytics.builtin(NPEvents.agreementAccepted, ["version": String(agreement.acceptedVersion)]) }
             syncConsent()
@@ -108,12 +124,11 @@ public enum NicePlay {
             Task { @MainActor in onSessionRejected(error) }
         }
         // 上次的配置先用着，联网拿到新的再替换
-        if let cached = store.string(keyInit), let data = cached.data(using: .utf8),
-           let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            applyConfig(NPInitConfig(raw: raw))
-        }
+        if let cached = scope.cachedConfig(store.string(keyInit)) { applyConfig(cached) }
         initialized = true
-        NPAuthProviders.didFinishLaunching(application ?? UIApplication.shared, launchOptions)
+        if Bundle.main.object(forInfoDictionaryKey: "FacebookAppID") != nil {
+            initializeLoginProvider = { NPAuthProviders.didFinishLaunching(application ?? UIApplication.shared, launchOptions) }
+        }
         pay.startObservingTransactions()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -121,6 +136,7 @@ public enum NicePlay {
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
+                guard started, privacy.started else { return }
                 // 向系统多要一点后台时间，把攒着的错误日志发出去
                 let task = UIApplication.shared.beginBackgroundTask(expirationHandler: nil)
                 await errors.flush()
@@ -128,13 +144,14 @@ public enum NicePlay {
                 UIApplication.shared.endBackgroundTask(task)
             }
         })
+        return true
     }
 
     /// 在 `application(_:open:options:)` 里转发（用 SceneDelegate 的应用在 `scene(_:openURLContexts:)` 里转发）。
     /// Google、Facebook、TikTok 登录完成后靠它回到游戏。
     @discardableResult
     public static func application(_ application: UIApplication? = nil, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        guard initialized else { return false }
+        guard initialized, privacy.started else { return false }
         return NPAuthProviders.open(url, application: application ?? UIApplication.shared, options: options)
     }
 
@@ -158,12 +175,13 @@ public enum NicePlay {
     }
 
     private static func runStart(from presenter: UIViewController?) async throws {
+        started = false
+        privacy.started = false
+        api.client.deviceId = ""
+        applyPermissions(resetAds: true)
+        var result: NPInitConfig?
         do {
-            let fresh = try await api.initConfig()
-            if let data = try? JSONSerialization.data(withJSONObject: fresh.raw) { store.set(keyInit, String(decoding: data, as: UTF8.self)) }
-            applyConfig(fresh)
-            NPLog.i("start: config loaded, game \(fresh.gameName), login channels \(fresh.loginChannels.map { $0.channel })")
-            Task { await refreshLogPolicy() }
+            result = try await api.initConfig()
         } catch let error as NPError {
             NPLog.w("start: config request failed (\(error.code) \(error.message)), \(error.code > 0 ? "server rejected the app, check appId/appKey" : "using cached config")")
             // 服务器明确拒绝是接入问题，直接告诉游戏。其余情况（连不上、被网络登录页拦截）都按没网处理，用缓存配置继续
@@ -172,10 +190,37 @@ public enum NicePlay {
                 throw error
             }
         }
-        guard await privacy.runStartupFlow(from: presenter) else { throw NPError(NPErrorCode.cancelled, "Privacy policy was declined") }
-        analytics.start()
-        if privacy.canRequestAds { ads.start() }
+        if let fresh = result {
+            guard fresh.appId == options.appId else { throw NPError(NPErrorCode.badResponse, "Configuration appId mismatch") }
+            if let data = try? JSONSerialization.data(withJSONObject: fresh.raw) { store.set(keyInit, String(decoding: data, as: UTF8.self)) }
+            applyConfig(fresh)
+            NPLog.i("start: config loaded, game \(fresh.gameName), login channels \(fresh.loginChannels.map { $0.channel })")
+        }
+        // 首次离线且没有有效配置时，保留离线游客能力，不启动第三方数据采集。
+        if initConfig.appId == options.appId {
+            guard await privacy.runStartupFlow(from: presenter) else { throw NPError(NPErrorCode.cancelled, "Privacy policy was declined") }
+            api.client.deviceId = storageScope.installationId(in: store)
+            privacy.started = true
+            if initConfig.loginChannel(NPAuthType.facebook) != nil {
+                initializeLoginProvider?()
+                initializeLoginProvider = nil
+            } else if initializeLoginProvider != nil {
+                // 首次配置未开 Facebook 时无需保留启动参数。如果后续开启，用当前应用启动登录模块。
+                initializeLoginProvider = { NPAuthProviders.didFinishLaunching(UIApplication.shared, nil) }
+            }
+        }
         started = true
+        applyPermissions()
+        if result != nil { Task { await refreshLogPolicy() } }
+    }
+
+    private static func applyPermissions(resetAds: Bool = false) {
+        let policy = privacy.policy(firebase: analytics.firebaseConsent, adjust: analytics.adjustConsent)
+        analytics.apply(policy, userId: session.currentUser?.userId)
+        let tracking = privacy.isTrackingAuthorized
+        if resetAds || previousTrackingAuthorization != tracking || !policy.canRequestAds { ads.invalidateConsent() }
+        previousTrackingAuthorization = tracking
+        if policy.canRequestAds { ads.start() }
     }
 
     private static func applyConfig(_ fresh: NPInitConfig) {
@@ -197,9 +242,10 @@ public enum NicePlay {
     /// 登录到的账号还在注销冷静期内时，SDK 会先问玩家要不要保留账号。
     @discardableResult
     public static func login(from presenter: UIViewController? = nil) async throws -> NPUser {
-        try checkInit()
-        if let running = startTask { try await running.value }
+        try await checkStarted()
         analytics.builtin(NPEvents.loginBegin)
+        resumeAutomaticLogin = !privacy.started
+        if resumeAutomaticLogin { return await finishLogin(session.offlineGuest(), from: presenter, interactive: false) }
         do {
             if let restored = try await session.autoLogin() { return await finishLogin(restored, from: presenter, interactive: true) }
         } catch let error as NPError {
@@ -215,7 +261,7 @@ public enum NicePlay {
     /// - Throws: 玩家关掉选择界面时抛 `NPErrorCode.cancelled`
     @discardableResult
     public static func showLogin(from presenter: UIViewController? = nil) async throws -> NPUser {
-        try checkInit()
+        try await checkStarted()
         while true {
             let channels = thirdPartyChannels()
             let picked: String? = await withCheckedContinuation { continuation in
@@ -239,7 +285,9 @@ public enum NicePlay {
     }
 
     private static func loginGuest(from presenter: UIViewController?, interactive: Bool) async throws -> NPUser {
-        try checkInit()
+        try await checkStarted()
+        resumeAutomaticLogin = false
+        if !privacy.started { return await finishLogin(session.offlineGuest(), from: presenter, interactive: false) }
         do {
             return await finishLogin(try await session.loginGuest(), from: presenter, interactive: interactive)
         } catch let error as NPError {
@@ -251,7 +299,7 @@ public enum NicePlay {
     /// 用指定的第三方渠道登录，不弹 SDK 的选择界面。`authType` 取 `NPAuthType` 里的值。
     @discardableResult
     public static func login(with authType: String, from presenter: UIViewController? = nil) async throws -> NPUser {
-        try checkInit()
+        try await checkStarted()
         let credential = try await authorize(authType, from: presenter)
         do {
             return await finishLogin(try await session.loginThird(credential), from: presenter, interactive: true)
@@ -464,7 +512,8 @@ public enum NicePlay {
 
     private static func deliverLogin(_ user: NPUser) async {
         if !lastUserId.isEmpty && !user.userId.isEmpty && lastUserId != user.userId {
-            // 换了玩家：上一个玩家的角色不能带过来
+            // 换了玩家：上一个玩家的权益和角色不能带过来
+            pay.onLogout()
             await roles.clear()
         }
         if !user.userId.isEmpty { lastUserId = user.userId }
@@ -483,7 +532,7 @@ public enum NicePlay {
                 analytics.builtin(NPEvents.login, params)
             }
         }
-        NPLog.i("onLogin: userId \(user.userId), reason \(user.loginReason), offline \(user.offline), guest \(user.isGuest)")
+        NPLog.i("onLogin: reason \(user.loginReason), offline \(user.offline), guest \(user.isGuest)")
         onLogin?(user)
     }
 
@@ -501,10 +550,11 @@ public enum NicePlay {
 
     private static func afterLogout() {
         lastUserId = ""
+        resumeAutomaticLogin = false
         Task { await roles.clear() }
         analytics.setUserId(nil)
         pay.onLogout()
-        NPAuthProviders.signOutProviders()
+        if privacy.started { NPAuthProviders.signOutProviders() }
         Task { await NPPassportController.close() }
         NPLog.i("onLogout")
         onLogout?()
@@ -520,9 +570,16 @@ public enum NicePlay {
 
     /// 应用回到前台：离线的补登录，补单，上报攒着的错误，补加载广告。
     private static func onForeground() {
-        guard initialized else { return }
+        guard initialized, started else { return }
+        applyPermissions()
         Task {
-            if let synced = await session.syncOffline() {
+            if !privacy.started {
+                guard (try? await start()) != nil, privacy.started else { return }
+            }
+            if resumeAutomaticLogin, session.currentUser?.offline == true {
+                // 重装后钥匙串可能仍有旧账号。有效配置恢复后先尝试自动登录，避免用游客覆盖旧账号。
+                _ = try? await login()
+            } else if let synced = await session.syncOffline() {
                 await finishLogin(synced, from: nil, interactive: false)
             } else if session.currentUser?.offline == false {
                 _ = try? await pay.recoverPurchases()
@@ -531,7 +588,7 @@ public enum NicePlay {
             await errors.flush()
             if started { await refreshLogPolicy() }
         }
-        if started { ads.preload() }
+        if privacy.started { ads.preload() }
     }
 
     /// 问服务器要不要上传详细日志。要传的话每隔一会儿传一批，到期自己停。
@@ -635,5 +692,11 @@ public enum NicePlay {
 
     private static func checkInit() throws {
         if !initialized { throw NPError(NPErrorCode.notInitialized, "Call NicePlay.initialize first") }
+    }
+
+    private static func checkStarted() async throws {
+        try checkInit()
+        if let running = startTask { try await running.value }
+        guard started else { throw NPError(NPErrorCode.notInitialized, "Call NicePlay.start first") }
     }
 }

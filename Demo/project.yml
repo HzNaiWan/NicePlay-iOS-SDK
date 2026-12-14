@@ -35,6 +35,11 @@ targets:
         # 下面是各渠道要求写在 Info.plist 里的配置，示例用的都是占位值，接入时换成自己的
         # AdMob 应用 ID（这里是 Google 公开的测试 ID）
         GADApplicationIdentifier: ca-app-pub-3940256099942544~1458002511
+        GADDelayAppMeasurementInit: true
+        FIREBASE_ANALYTICS_COLLECTION_ENABLED: false
+        FirebaseCrashlyticsCollectionEnabled: false
+        FacebookAutoLogAppEventsEnabled: false
+        FacebookAdvertiserIDCollectionEnabled: false
         NSUserTrackingUsageDescription: This identifier will be used to deliver personalized ads to you.
         # Facebook：应用编号、客户端令牌
         FacebookAppID: "0000000000000000"

@@ -1,6 +1,6 @@
 import Foundation
 
-public let npSDKVersion = "0.3.3"
+public let npSDKVersion = "4.0.0-alpha.1"
 
 /// 接入一款游戏需要的参数。appKey 是客户端密钥；serverSecret 绝不能放进客户端。
 public struct NPConfig {
@@ -32,11 +32,13 @@ public final class NPClient: @unchecked Sendable {
     private let lock = NSLock()
     private var _timeOffset: Int64 = 0
     private var _token: String?
+    private var _deviceId: String
     private var _onSessionRejected: ((NPError) -> Void)?
     private var _logger: ((String) -> Void)?
 
     public init(config: NPConfig, transport: NPTransport = NPURLSessionTransport(), clock: @escaping NPClock = npSystemClock) {
         self.config = config
+        _deviceId = config.deviceId
         self.transport = transport
         self.clock = clock
     }
@@ -51,6 +53,11 @@ public final class NPClient: @unchecked Sendable {
     public var token: String? {
         get { lock.lock(); defer { lock.unlock() }; return _token }
         set { lock.lock(); _token = newValue; lock.unlock() }
+    }
+
+    public var deviceId: String {
+        get { lock.lock(); defer { lock.unlock() }; return _deviceId }
+        set { lock.lock(); _deviceId = newValue; lock.unlock() }
     }
 
     /// 带着令牌的请求被服务器以“令牌失效、账号被封、账号已注销”拒绝时调用。上层用它清掉登录状态并通知游戏。
@@ -73,7 +80,7 @@ public final class NPClient: @unchecked Sendable {
     /// - Returns: 响应里的 data：字典、数组、字符串、数字、布尔，或 nil
     @discardableResult
     public func call(_ method: String, _ path: String, body: [String: Any]? = nil, requireLogin: Bool = false) async throws -> Any? {
-        let currentToken = token
+        let currentToken = path == "/init" ? nil : token
         if requireLogin && (currentToken ?? "").isEmpty {
             throw NPError(NPErrorCode.notLoggedIn, "Not logged in")
         }
@@ -115,7 +122,8 @@ public final class NPClient: @unchecked Sendable {
             "Accept-Language": config.language,
             "Accept": "application/json",
         ]
-        if !config.deviceId.isEmpty { headers["X-NP-DeviceId"] = config.deviceId }
+        let installation = deviceId
+        if path != "/init", !installation.isEmpty { headers["X-NP-DeviceId"] = installation }
         if !config.country.isEmpty { headers["X-NP-Country"] = config.country }
         if let currentToken = currentToken, !currentToken.isEmpty { headers["X-NP-Token"] = currentToken }
         if raw != nil { headers["Content-Type"] = "application/json" }

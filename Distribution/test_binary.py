@@ -1,0 +1,181 @@
+"""Offline packaging tests. Fixtures are never shipped or presented as SDK builds."""
+import json
+import plistlib
+import re
+import tarfile
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+import binary as b
+import unity_binary as u
+
+
+class ContractTests(unittest.TestCase):
+    def test_demo_is_unconfigured(self):
+        b.verify_demo(b.IOS / "Demo")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            original = b.text(b.IOS / "Demo/Sources/DemoApp.swift")
+            b.write(path / "Sources/DemoApp.swift", original.replace("replace-with-app-key", "private-demo"))
+            with self.assertRaisesRegex(ValueError, "DemoConfig.appKey"):
+                b.verify_demo(path)
+
+    def test_version_and_module(self):
+        b.verify_versions()
+        self.assertIn("s.vendored_frameworks = 'NicePlaySDK.xcframework'", b.text(b.PODSPEC))
+        self.assertNotIn("s.source_files", b.text(b.PODSPEC))
+        self.assertEqual("NicePlay.Runtime",
+                         json.loads(b.text(b.UNITY / "Runtime/NicePlay.Runtime.asmdef"))["name"])
+
+    def test_binary_package_preserves_dependencies(self):
+        packages, products = b.swift_dependencies()
+        self.assertIn({"package": "facebook-ios-sdk", "product": "FacebookLogin"}, products)
+        product = b.binary_package({k.lower(): p["from"] for k, p in packages.items()})
+        self.assertNotIn("Sources/NicePlay", product)
+        self.assertIn('.binaryTarget(name: "NicePlaySDK", path: "SPM/NicePlaySDK.xcframework")', product)
+        self.assertEqual(len(products), product.count(".product("))
+        self.assertEqual(len(packages), product.count("exact: "))
+        self.assertFalse(b.project_spec(False)["packages"])
+        self.assertTrue(b.project_spec(True)["targets"]["NicePlaySDK"]["dependencies"])
+        with self.assertRaises(KeyError):
+            b.binary_package({})
+
+    def test_pod_versions_fail_closed(self):
+        self.assertIn("pod 'NicePlaySDK', :path => '..'", b.podfile("Demo", True))
+        with self.assertRaises(KeyError):
+            b.pin_pods("PODS:\n  - Adjust (5.0.0)\n")
+
+    def test_ios_bridge_exports_match_native_bindings(self):
+        swift = b.text(b.IOS / "Sources/NicePlaySDK/NicePlayBridge.swift")
+        cs = b.text(b.UNITY / "Runtime/Internal/NativeAdapters.cs")
+        native = set(re.findall(r'@_cdecl\("(np_bridge_\w+)"\)', swift))
+        self.assertEqual(4, len(native))
+        self.assertEqual(native, set(re.findall(r'extern \w+ (np_bridge_\w+)\(', cs)))
+        self.assertIn("RuntimeInitializeLoadType.SubsystemRegistration", cs)
+        managed = b.text(b.UNITY / "Runtime/NicePlaySDK.cs")
+        self.assertIn("if (Application.isEditor) created = new SimulatedBridge();", managed)
+        for file in u.CORE:
+            self.assertNotIn("#if UNITY_", b.text(b.UNITY / "Runtime" / file))
+
+    def test_edm_android_dependencies(self):
+        xml = ET.parse(b.UNITY / "Editor/NicePlayDependencies.xml")
+        actual = {node.attrib["spec"] for node in xml.findall("./androidPackages/androidPackage")}
+        gradle = b.text(b.ROOT / "niceplay-android/niceplay-sdk/build.gradle.kts")
+        expected = set(re.findall(r'implementation\("([^"]+)"\)', gradle))
+        self.assertGreater(len(expected), 5)
+        self.assertEqual(set(), expected - actual)
+
+    def test_consent_and_migration_contract(self):
+        swift = b.text(b.IOS / "Sources/NicePlaySDK/NicePlayBridge.swift")
+        managed = b.text(b.UNITY / "Runtime/NicePlaySDK.cs")
+        android = b.text(b.ROOT / "niceplay-android/niceplay-sdk/src/main/kotlin/com/niceplay/sdk/bridge/NicePlayBridge.kt")
+        for source in (swift, managed, android):
+            for key in ("analytics.setConsent", "firebase", "adjust"):
+                self.assertIn(f'"{key}"', source)
+        for source in (swift, android, b.text(b.UNITY / "Runtime/NicePlayModels.cs"), b.text(b.UNITY / "Runtime/NicePlaySettings.cs")):
+            self.assertIn("legacyStorageBaseUrl", source)
+        self.assertNotIn("identifierForVendor", b.text(b.IOS / "Sources/NicePlaySDK/NPInternal.swift"))
+        for key in ("FacebookAutoLogAppEventsEnabled", "FacebookAdvertiserIDCollectionEnabled",
+                    "FIREBASE_ANALYTICS_COLLECTION_ENABLED", "FirebaseCrashlyticsCollectionEnabled"):
+            self.assertIn(f"{key}: false", b.text(b.IOS / "Demo/project.yml"))
+            self.assertIn(f'SetBoolean("{key}", false)', b.text(b.UNITY / "Editor/NicePlayIOSPostProcess.cs"))
+
+
+class DistributionTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.ios = self.root / "ios"
+        self.xc = self.ios / b.XC
+        self.maven = self.root / "maven"
+        self.dll = self.root / u.DLL
+        self.dll.write_bytes(b"MZfixture")
+        self.output = self.root / "package"
+        pins = re.findall(r"s\.dependency '([^']+)'", b.text(b.PODSPEC))
+        lock = "PODS:\n" + "".join(f"  - {name} (1.2.3)\n" for name in pins)
+        b.write(self.ios / b.PODSPEC.name, b.pin_pods(lock))
+        self.libraries = []
+        for key in ("ios-arm64", "ios-arm64_x86_64-simulator"):
+            lib = {"LibraryIdentifier": key, "LibraryPath": "NicePlaySDK.framework",
+                   "SupportedPlatform": "ios", "SupportedArchitectures": ["arm64"]}
+            if "simulator" in key:
+                lib["SupportedPlatformVariant"] = "simulator"
+            self.libraries.append(lib)
+            framework = self.xc / key / lib["LibraryPath"]
+            b.write(framework / b.SDK, key)
+            b.write(framework / "Modules/NicePlaySDK.swiftmodule/arm64.swiftinterface", "// binary interface")
+        (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries}))
+        b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
+        jar = self.maven / f"niceplay-core/{b.VERSION}/niceplay-core-{b.VERSION}.jar"
+        self.aar = self.maven / f"niceplay-sdk/{b.VERSION}/niceplay-sdk-{b.VERSION}.aar"
+        jar.parent.mkdir(parents=True)
+        self.aar.parent.mkdir(parents=True)
+        with zipfile.ZipFile(jar, "w") as f:
+            f.writestr("com/niceplay/sdk/core/NpClient.class", b"")
+        classes = BytesIO()
+        with zipfile.ZipFile(classes, "w") as f:
+            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"analytics.setConsent legacyStorageBaseUrl")
+        with zipfile.ZipFile(self.aar, "w") as f:
+            f.writestr("classes.jar", classes.getvalue())
+
+    def stage(self):
+        u.stage(self.output, self.dll, self.ios, self.maven)
+
+    def test_isolated_package(self):
+        self.stage()
+        a, c = self.root / "one.tgz", self.root / "two.tgz"
+        u.archive(self.output, a)
+        u.archive(self.output, c)
+        self.assertEqual(a.read_bytes(), c.read_bytes())
+        with tarfile.open(a) as f:
+            names = f.getnames()
+            for name in ("Runtime/NicePlay.Core.dll", "Native~/device/libNicePlaySDK.a",
+                         "Native~/simulator/libNicePlaySDK.a", "Plugins/Android/niceplay-sdk.aar",
+                         "Plugins/Android/niceplay-core.jar", "Samples~/Demo/NicePlayDemo.cs"):
+                self.assertIn("package/" + name, names)
+            self.assertFalse(any(n.endswith((".swift", ".pdb", *u.CORE)) for n in names))
+            pods = ET.fromstring(f.extractfile("package/Editor/NicePlayDependencies.xml").read())
+            self.assertEqual({"1.2.3"}, {n.attrib["version"] for n in pods.findall("./iosPods/iosPod")})
+            self.assertTrue(all(n.startswith("package/") for n in names))
+
+    def test_missing_simulator(self):
+        (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries[:1]}))
+        with self.assertRaisesRegex(ValueError, "device and simulator"):
+            b.slices(self.xc)
+
+    def test_source_rejected(self):
+        self.stage()
+        b.write(self.output / "Runtime/Private.cs", "")
+        with self.assertRaisesRegex(ValueError, "implementation source"):
+            u.archive(self.output, self.root / "fail.tgz")
+        b.write(self.ios / "SDK.swift", "")
+        with self.assertRaisesRegex(ValueError, "Swift source"):
+            b.sums(self.ios)
+
+    def test_checksum_mismatch(self):
+        b.write(self.ios / b.PODSPEC.name, "wrong")
+        with self.assertRaisesRegex(ValueError, "checksums"):
+            self.stage()
+
+    def test_android_bridge_missing(self):
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w") as f:
+            f.writestr("other.class", "")
+        with zipfile.ZipFile(self.aar, "w") as f:
+            f.writestr("classes.jar", buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "bridge missing"):
+            self.stage()
+
+    def test_stale_android_bridge_rejected(self):
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w") as f:
+            f.writestr("com/niceplay/sdk/bridge/NicePlayBridge.class", b"old-bridge")
+        with zipfile.ZipFile(self.aar, "w") as f:
+            f.writestr("classes.jar", buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "consent or migration"):
+            self.stage()

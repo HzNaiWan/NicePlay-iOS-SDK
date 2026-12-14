@@ -1,6 +1,10 @@
 import SwiftUI
+#if canImport(NicePlayCore)
 // Preview：用假数据查看 SDK 自带界面的入口，只给示例应用用；游戏接入时写 import NicePlaySDK 就够了
 @_spi(Preview) import NicePlaySDK
+#else
+import NicePlaySDK
+#endif
 
 /// 示例应用：把 SDK 的每个功能做成一个按钮，下方显示调用结果。
 /// 服务地址、appId、appKey 换成 NICEPLAY 后台“游戏列表”里的值。
@@ -98,8 +102,8 @@ final class DemoModel: ObservableObject {
     func buy(_ product: NPProduct) {
         run("buy \(product.productCode)") {
             let order = try await NicePlay.pay.purchase(NPPurchaseRequest(productCode: product.productCode, roleId: "demo-role", cpOrderId: UUID().uuidString))
-            // 由客户端发货的游戏：发完道具后确认。由游戏服发货的游戏不需要这一步
-            if order.needClientDeliver { try await NicePlay.pay.confirmDelivered(orderId: order.orderId) }
+            // Demo 没有库存。实际接入时需按 orderId 幂等持久化权益后再调用 confirmDelivered。
+            if order.needClientDeliver { return "order \(order.orderId) paid, awaiting client delivery" }
             return "order \(order.orderId) paid, sandbox=\(order.sandbox)"
         }
     }
@@ -156,12 +160,14 @@ struct ContentView: View {
                         Button("Rate this game") { model.add("requestReview: \(NicePlay.requestReview())") }
                         Button("Open app settings") { NicePlay.openAppSettings() }
                     }
+                    #if canImport(NicePlayCore)
                     // 用假数据直接看 SDK 自带的各个界面，对照设计稿检查样式
                     Group {
                         ForEach(NicePlayPreview.screens, id: \.self) { screen in
                             Button("界面预览：" + NicePlayPreview.title(screen)) { NicePlayPreview.show(screen) }
                         }
                     }
+                    #endif
                 }
                 .buttonStyle(.bordered)
                 .padding()
@@ -170,11 +176,13 @@ struct ContentView: View {
             ScrollView { Text(model.log).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
                 .frame(height: 220)
         }
+        #if canImport(NicePlayCore)
         .onAppear {
             // 也可以用启动参数直接打开某个界面：xcrun simctl launch booted com.niceplay.demo.ios -preview pass_linked
             if let screen = UserDefaults.standard.string(forKey: "preview") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { NicePlayPreview.show(screen) }
             }
         }
+        #endif
     }
 }
