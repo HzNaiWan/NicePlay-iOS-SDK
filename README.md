@@ -1,4 +1,4 @@
-# NICEPLAY iOS SDK 0.3.4
+# NICEPLAY iOS SDK 0.3.5
 
 适用于 iOS 15 及以上，使用 Swift 5 语言模式。源码包包含协议核心 NicePlayCore、游戏接入模块 NicePlaySDK 和示例应用。
 
@@ -20,7 +20,7 @@ xcodegen generate
 open NicePlayDemo.xcodeproj
 ```
 
-AdMob 应用 ID 可选的修订包使用 Xcode 27.1 通过 65 项离线核心测试及 iOS、模拟器 arm64 核心模块编译。此前的 0.3.4 版本通过 SwiftPM 与 CocoaPods 独立示例工程 Release 编译和链接，覆盖 iOS arm64 与模拟器 arm64、x86_64。此前验证使用 Meta 18.1.1、Google Mobile Ads 13.13.0、UMP 3.1.0、Google Sign-In 8.0.0、TikTok 2.5.0、Adjust 5.8.2。修订包仍需在完整宿主中复测。实际解析版本可能随依赖更新而变化，应保留游戏自己的锁文件。
+SwiftPM 和 CocoaPods 请分别使用同包的框架和依赖锁。独立示例覆盖真机架构与模拟器构建。签名、渠道登录、实际购买、广告展示与归因收件仍需用游戏自己的设备和测试账号验证。
 
 以上没有验证游戏的生产配置、签名、第三方账号回跳、商店付款、真机广告和 Adjust 报表。请在发布前使用游戏自己的测试配置复测。
 
