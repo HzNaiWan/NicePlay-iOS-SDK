@@ -100,6 +100,128 @@ private actor SuspendedUpload: NPTransport {
 }
 
 final class OpsTests: XCTestCase {
+    @MainActor func testWithdrawalOnAnotherDeviceCancelsInflightGrant() async {
+        for confirmed in [false, true] {
+            let f = Fixture()
+            f.signed.ok("/ops/consent", confirmed
+                ? #"{"granted":false,"synced":true}"#
+                : #"{"granted":false,"synced":false,"withdrawalPending":true}"#)
+            await f.authorize()
+            XCTAssertEqual(f.ops.consentStatus, confirmed ? "revoked" : "revoke_pending")
+            f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+            await f.ops.process()
+            XCTAssertEqual(f.ops.consentStatus, "revoked")
+            XCTAssertEqual(f.ops.status, "disabled")
+            XCTAssertEqual(f.signed.requests.count, confirmed ? 1 : 2)
+        }
+    }
+
+    @MainActor func testTrailingSlashWithdrawalOverridesAnOlderGrantAndMigratesOnce() async {
+        let f = Fixture()
+        await f.authorize()
+        let key = "np.ops." + NPSigner.sha256Hex(Data("10001\nhttp://localhost:1/\n101".utf8))
+        f.store.set(key, #"{"granted":false,"pending":true,"agreement":1,"file":"4D18283E-2370-46FF-8BE7-1D05D54D6692"}"#)
+        f.ops = f.make()
+        f.ops.session(playerId: "101", token: f.client.token)
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        XCTAssertNil(f.store.string(key))
+        let blocked = await f.report("pending")
+        XCTAssertEqual(blocked, "disabled")
+        f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+        await f.ops.process()
+        f.ops = f.make()
+        f.ops.session(playerId: "101", token: f.client.token)
+        XCTAssertEqual(f.ops.consentStatus, "revoked")
+    }
+
+    @MainActor func testOldEmptyPolicyIsNotAnAcknowledgedWithdrawal() async {
+        let f = Fixture()
+        let key = "np.ops." + NPSigner.sha256Hex(Data("10001\nhttp://localhost:1\n101".utf8))
+        f.store.set(key, #"{"granted":false,"pending":false,"agreement":1,"file":"4D18283E-2370-46FF-8BE7-1D05D54D6692"}"#)
+        XCTAssertEqual(f.ops.consentStatus, "unavailable")
+        f.ops.session(playerId: "101", token: f.client.token)
+        XCTAssertEqual(f.ops.consentStatus, "unset")
+        f.ops.session(playerId: nil, token: nil)
+        f.ops.session(playerId: "101", token: f.client.token)
+        XCTAssertEqual(f.ops.consentStatus, "unset")
+        XCTAssertTrue(f.ops.setConsent(false))
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        // A stale grant acknowledgement must not clear the withdrawal.
+        await f.ops.process()
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+        f.clock.advance(seconds: 3)
+        await f.ops.process()
+        f.ops = f.make()
+        f.ops.session(playerId: "101", token: f.client.token)
+        XCTAssertEqual(f.ops.consentStatus, "revoked")
+        XCTAssertEqual(f.signed.requests.count, 2)
+    }
+
+    @MainActor func testWithdrawLogoutRestartAndSwitchRetryOnlyForOriginalOwner() async throws {
+        let f = Fixture()
+        await f.authorize()
+        XCTAssertEqual(f.ops.consentStatus, "granted")
+        _ = await f.report("before")
+        XCTAssertTrue(f.ops.setConsent(false))
+        XCTAssertFalse(f.ops.setConsent(true))
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        f.ops.session(playerId: nil, token: nil)
+        f.client.token = nil
+        await f.ops.process(force: true)
+        XCTAssertEqual(f.ops.consentStatus, "unavailable")
+        f.client.token = "session-b"
+        f.ops.session(playerId: "202", token: f.client.token)
+        await f.ops.process(force: true)
+        XCTAssertEqual(f.ops.consentStatus, "unset")
+        XCTAssertEqual(f.signed.requests.count, 2)
+        f.client.token = "session-a2"
+        f.ops = f.make()
+        f.ops.session(playerId: "101", token: f.client.token)
+        f.ops.session(playerId: "202", token: "session-b")
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        let status = await f.report("blocked")
+        XCTAssertEqual(status, "disabled")
+        f.signed.offline = true
+        await f.ops.process()
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        f.ops = f.make()
+        f.ops.session(playerId: "101", token: f.client.token)
+        f.signed.offline = false
+        f.signed.ok("/ops/consent", #"{"granted":false,"synced":false}"#)
+        await f.ops.process()
+        XCTAssertFalse(f.ops.setConsent(true))
+        XCTAssertTrue(f.ops.setConsent(false))
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        f.consent.agreed = false
+        f.clock.advance(seconds: 3)
+        f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+        await f.ops.process()
+        f.ops = f.make()
+        f.ops.session(playerId: "101", token: f.client.token)
+        XCTAssertEqual(f.ops.consentStatus, "revoked")
+        XCTAssertEqual(f.ops.status, "disabled")
+        XCTAssertEqual(f.signed.requests.count, 5)
+        for request in f.signed.requests.dropFirst(2) {
+            XCTAssertTrue(request.url.hasSuffix("/ops/consent"))
+            XCTAssertEqual(request.headers["X-NP-Token"], "session-a2")
+            XCTAssertEqual(body(request)["granted"] as? Bool, false)
+        }
+        let key = "np.ops." + NPSigner.sha256Hex(Data("10001\nhttp://localhost:1\n101".utf8))
+        let saved = try XCTUnwrap(f.store.string(key))
+        for value in ["fixture-token", "session-a2", "session-b", "fixture-ticket"] {
+            XCTAssertFalse(saved.contains(value))
+        }
+        f.consent.agreed = true
+        f.signed.ok("/ops/consent", #"{"granted":true,"synced":true}"#)
+        f.ticket(epoch: 90)
+        XCTAssertTrue(f.ops.setConsent(true))
+        XCTAssertEqual(f.ops.consentStatus, "grant_pending")
+        await f.ops.process(force: true)
+        XCTAssertEqual(f.ops.status, "ready")
+        XCTAssertTrue(f.uploads.requests.isEmpty)
+    }
+
     @MainActor func testOptInRequiresOnlineIdentityPrivacyAndServerSync() async {
         let f = Fixture()
         XCTAssertFalse(f.ops.setConsent(true))

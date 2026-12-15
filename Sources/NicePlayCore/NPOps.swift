@@ -14,6 +14,7 @@ public final class NPOps {
     private struct Policy: Codable {
         var granted = false
         var pending = false
+        var decided: Bool?
         var agreement = 0
         var rules: Scope?
         var file = UUID()
@@ -99,6 +100,7 @@ public final class NPOps {
     public func session(playerId: String?, token login: String?) {
         let id = playerId ?? ""
         let next = login ?? ""
+        if !id.isEmpty && (next.isEmpty || next != client.token) { return }
         if owner == id && token == next { return }
         remoteDisabled = false
         revision &+= 1
@@ -117,12 +119,30 @@ public final class NPOps {
         worker?.cancel()
         worker = nil
         guard loggedIn else { return }
-        let identity = [client.config.appId, client.config.baseURL, owner].joined(separator: "\n")
-        key = "np.ops." + NPSigner.sha256Hex(Data(identity.utf8))
-        if let saved = store.string(key),
-           let previous = try? JSONDecoder().decode(Policy.self, from: Data(saved.utf8)) {
+        var origin = client.config.baseURL
+        while origin.hasSuffix("/") { origin.removeLast() }
+        func identity(_ address: String) -> String {
+            let scope = [client.config.appId, address, owner].joined(separator: "\n")
+            return "np.ops." + NPSigner.sha256Hex(Data(scope.utf8))
+        }
+        func load(_ name: String) -> Policy? {
+            guard let data = store.string(name) else { return nil }
+            return try? JSONDecoder().decode(Policy.self, from: Data(data.utf8))
+        }
+        key = identity(origin)
+        if let previous = load(key) {
             policy = previous
             if policy.rules != nil { flushAt = 0 }
+        }
+        // 旧构建按原始地址保存。只接续待撤回，不从带尾斜线的旧记录恢复授权。
+        for alias in Set([client.config.baseURL, origin + "/"]) where alias != origin {
+            let oldKey = identity(alias)
+            guard let old = load(oldKey), old.pending && !old.granted else { continue }
+            discard()
+            policy = Policy(granted: false, pending: true, decided: true, agreement: agreementVersion())
+            playable = false
+            persist()
+            store.set(oldKey, nil)
         }
         privacyChanged()
         schedule()
@@ -136,11 +156,17 @@ public final class NPOps {
     @discardableResult
     public func setConsent(_ granted: Bool) -> Bool {
         guard loggedIn, !granted || privacy() else { return false }
+        // 退出、切号或重试都不能让旧授权覆盖尚未同步的撤回。确认撤回后需玩家重新选择。
+        if policy.pending && !policy.granted {
+            schedule()
+            return !granted
+        }
         if granted && policy.granted && policy.agreement == agreementVersion() { schedule(); return true }
         revision &+= 1
         discard()
         if !granted { playable = false }
         policy.granted = granted
+        policy.decided = true
         remoteDisabled = false
         policy.agreement = agreementVersion()
         policy.pending = true
@@ -149,6 +175,14 @@ public final class NPOps {
         persist()
         schedule()
         return true
+    }
+
+    /// 当前在线玩家的本地选择与平台确认情况。是否可入队另看 status。
+    public var consentStatus: String {
+        guard loggedIn else { return "unavailable" }
+        if policy.pending { return policy.granted ? "grant_pending" : "revoke_pending" }
+        if policy.granted { return "granted" }
+        return policy.decided == true ? "revoked" : "unset"
     }
 
     /// Local enqueue readiness. Existing rules allow offline queuing during ticket refresh.
@@ -297,6 +331,15 @@ public final class NPOps {
                 let body: JSON = ["granted": policy.granted, "policyVersion": 1]
                 let response = try await signal("consent", body: body, owner: login) as? JSON
                 guard revision == version && loggedIn else { return }
+                if policy.granted, let response, Self.flag(response["granted"]) == false {
+                    // A later withdrawal wins. A grant must never silently restart on retry.
+                    _ = setConsent(false)
+                    if Self.flag(response["synced"]) == true && Self.flag(response["withdrawalPending"]) != true {
+                        policy.pending = false
+                        persist()
+                    }
+                    return
+                }
                 guard let response, Self.flag(response["granted"]) == policy.granted,
                       Self.flag(response["synced"]) == true else { throw Failure.retry }
                 policy.pending = false

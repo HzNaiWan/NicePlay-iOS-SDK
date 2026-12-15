@@ -60,7 +60,7 @@ public enum NicePlayBridge {
         case "analytics.adid": return string(["value": NicePlay.analytics.adid ?? ""])
         case "analytics.lastDeepLink": return string(["url": NicePlay.analytics.lastDeepLink ?? ""])
         case "currentUser": return NicePlay.currentUser.map { string(userJSON($0)) } ?? "{}"
-        case "ops.status": return string(["status": NicePlay.ops.status])
+        case "ops.status": return string(["status": NicePlay.ops.status, "consentStatus": NicePlay.ops.consentStatus])
         case "guestId": return string(["value": NicePlay.guestId])
         case "initConfig": return string(configJSON(NicePlay.initConfig))
         case "ads.isRewardedReady": return string(["value": NicePlay.ads?.isRewardedReady ?? false])
