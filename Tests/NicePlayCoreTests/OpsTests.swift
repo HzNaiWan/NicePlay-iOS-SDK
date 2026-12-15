@@ -515,6 +515,120 @@ final class OpsTests: XCTestCase {
         XCTAssertFalse(NPOpsSchema.valid("custom_level", params:["level":Int64(Int32.max)+1], board:nil))
     }
 
+    @MainActor func testOfflineRestartKeepsExact72HourBoundaryAndNewerEventsOnly() async throws {
+        let f = Fixture()
+        await f.authorize()
+        let start = f.clock.time
+        for (index, id) in ["expired", "boundary", "recent"].enumerated() {
+            f.clock.time = start + Int64(index)
+            let state = await f.report(id)
+            XCTAssertEqual(state, "queued")
+        }
+        f.uploads.offline = true
+        await f.ops.process(force: true)
+        let original = events(try XCTUnwrap(f.uploads.requests.first))
+        XCTAssertEqual(original.count, 3)
+
+        f.clock.time = start + 1 + 72 * 3_600_000
+        f.ticket()
+        f.uploads.offline = false
+        let restored = f.make()
+        restored.session(playerId: "101", token: f.client.token)
+        await restored.process(force: true)
+        XCTAssertEqual(f.uploads.requests.count, 2)
+        let replay = events(try XCTUnwrap(f.uploads.requests.last))
+        XCTAssertEqual(replay.map { $0.str("eventId") }, ["boundary", "recent"])
+        let originalTimes = try original.dropFirst().map { try XCTUnwrap($0["eventTime"] as? Int64) }
+        let replayTimes = try replay.map { try XCTUnwrap($0["eventTime"] as? Int64) }
+        XCTAssertEqual(replayTimes, originalTimes)
+        XCTAssertEqual(restored.droppedOnConfigChange, 0)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.root.path).isEmpty)
+        let again = f.make()
+        again.session(playerId: "101", token: f.client.token)
+        await again.process(force: true)
+        XCTAssertEqual(f.uploads.requests.count, 2)
+    }
+
+    func testFullJournalReclaimsOnlyAcknowledgedBytesAndDrainsAcrossSegments() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now: Int64 = 1_800_000_000_000
+        let limit = 18 * 8192
+        let id = UUID()
+        let queue = NPOpsJournal(directory: root, limit: limit)
+        let enabled: Set<String> = ["daily_active"]
+        func append(_ index: Int, extra: Int = 0, expected: String = "queued") async {
+            // Pad valid JSON to an 8 KiB persisted line, including the version prefix and LF.
+            let row = #"{"eventId":"item-\#(index)","eventTime":\#(now),"eventName":"daily_active","params":{}}"#
+            let bytes = Data(row.padding(toLength: 8189 + extra, withPad: " ", startingAt: 0).utf8)
+            let state = await withCheckedContinuation { done in
+                queue.append(bytes, to: id, version: 1) { done.resume(returning: $0) }
+            }
+            XCTAssertEqual(state, expected)
+        }
+        func sizes() throws -> [Int] {
+            let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.fileSizeKey])
+            return try files.sorted { $0.lastPathComponent < $1.lastPathComponent }.map {
+                try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            }
+        }
+        for i in 0..<18 { await append(i) }
+        await append(18, expected: "full")
+        XCTAssertEqual(try sizes(), [128 * 1024, 16 * 1024])
+        let first = try await queue.batch(id, now: now, version: 1, enabled: enabled)
+        XCTAssertEqual(first.entries.map(\.id), (0...6).map { "item-\($0)" })
+        let more = try await queue.commit(id, batch: first, finished: Set(1...6))
+        XCTAssertTrue(more)
+        XCTAssertEqual(try sizes().reduce(0, +), limit - 6 * 8192)
+        for i in 18...22 { await append(i) }
+        await append(23, extra: 1, expected: "full")
+        await append(23)
+        XCTAssertEqual(try sizes().reduce(0, +), limit)
+
+        let restored = NPOpsJournal(directory: root, limit: limit)
+        var received = [String]()
+        while true {
+            let batch = try await restored.batch(id, now: now, version: 1, enabled: enabled)
+            guard (1...7).contains(batch.entries.count) else { return XCTFail("Unexpected replay batch size") }
+            received.append(contentsOf: batch.entries.map(\.id))
+            guard received.count <= 18 else { return XCTFail("Unconfirmed journal grew during drain") }
+            let remaining = try await restored.commit(id, batch: batch, finished: Set(batch.entries.indices))
+            if !remaining { break }
+        }
+        XCTAssertEqual(received, ["item-0"] + (7...23).map { "item-\($0)" })
+        XCTAssertTrue(try sizes().isEmpty)
+    }
+
+    func testRestartingAfterATornWriteNeverJoinsTheNextEventToTheOldTail() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let now: Int64 = 1_800_000_000_000
+        func row(_ id: String) -> String {
+            #"{"eventId":"\#(id)","eventTime":\#(now),"eventName":"daily_active","params":{}}"#
+        }
+        for intact in [false, true] {
+            let id = UUID()
+            let file = root.appendingPathComponent(id.uuidString + ".000000000001.q")
+            // A crash can leave either a partial JSON object or a complete one without the final LF.
+            let interrupted = intact ? row("tail") : String(row("tail").prefix(2))
+            try Data("1|\(row("prior"))\n1|\(interrupted)".utf8).write(to: file)
+            let restored = NPOpsJournal(directory: root)
+            let state = await withCheckedContinuation { done in
+                restored.append(Data(row("new").utf8), to: id, version: 1) { done.resume(returning: $0) }
+            }
+            XCTAssertEqual(state, "queued")
+            var received = [String]()
+            var more = true
+            while more {
+                let batch = try await restored.batch(id, now: now, version: 1, enabled: ["daily_active"])
+                received.append(contentsOf: batch.entries.map(\.id))
+                more = try await restored.commit(id, batch: batch, finished: Set(batch.entries.indices))
+            }
+            XCTAssertEqual(received, intact ? ["prior", "tail", "new"] : ["prior", "new"])
+        }
+    }
+
     func testJournalHasFixedDiskBudgetAndBoundedSegmentSizes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

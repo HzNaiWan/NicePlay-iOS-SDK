@@ -40,6 +40,15 @@ final class NPOpsJournal: @unchecked Sendable {
         }
     }
 
+    // Keep an unterminated tail isolated: it may contain complete JSON or a torn write.
+    private func endsAtRecordBoundary(_ url: URL, size: Int) throws -> Bool {
+        guard size > 0 else { return true }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        try input.seek(toOffset: UInt64(size - 1))
+        return try input.read(upToCount: 1)?.first == 10
+    }
+
     func append(_ bytes: Data, to name: UUID, version: Int64, done: @escaping (String) -> Void) {
         io.async {
             do {
@@ -51,7 +60,8 @@ final class NPOpsJournal: @unchecked Sendable {
                 let sizes = try files.map { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 }
                 guard sizes.reduce(0, +) + line.count + 1 <= self.limit else { done("full"); return }
                 let url: URL
-                if let last = files.last, let size = sizes.last, size + line.count + 1 <= 128 * 1024 {
+                if let last = files.last, let size = sizes.last, size + line.count + 1 <= 128 * 1024,
+                   try self.endsAtRecordBoundary(last, size: size) {
                     url = last
                 } else {
                     let last = files.last?.deletingPathExtension().pathExtension ?? "0"
