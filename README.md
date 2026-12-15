@@ -1,4 +1,4 @@
-# NICEPLAY iOS SDK 0.3.5
+# NICEPLAY iOS SDK 0.3.6
 
 适用于 iOS 15 及以上，使用 Swift 5 语言模式。源码包包含协议核心 NicePlayCore、游戏接入模块 NicePlaySDK 和示例应用。
 
