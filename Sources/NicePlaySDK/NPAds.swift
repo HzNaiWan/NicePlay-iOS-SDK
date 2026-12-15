@@ -1,3 +1,6 @@
+#if canImport(NicePlayCore)
+@_spi(NativeCallbacks) import NicePlayCore
+#endif
 import UIKit
 import GoogleMobileAds
 
@@ -17,6 +20,11 @@ public final class NPAds: NSObject {
 
     private var started = false
     private var generation = 0
+    private var activeSession: NPAdSession?
+    private var session: NPAdSession {
+        NPAdSession(generation: generation, userId: currentUserId(), token: api.client.token)
+    }
+    private var canDeliver: Bool { started && activeSession == session && NicePlay.privacy.canRequestAds }
     private var mobileAdsStarting = false
     private var mobileAdsReady = false
     private var rewarded: RewardedAd?
@@ -38,11 +46,10 @@ public final class NPAds: NSObject {
     private var showing: Showing?
 
     private struct Showing {
+        var playback: NPAdPlayback
         let format: String
         var rewardedFormat: Bool { format == NPAdEvent.formatRewarded }
-        var presented = false
         let placement: String
-        var earned = false
         var item = ""
         var amount = 0
         let finish: (Showing, Error?) -> Void
@@ -67,8 +74,10 @@ public final class NPAds: NSObject {
 
     /// 记下首次启动时间（新手保护按它计时），并在允许时初始化广告 SDK。由 SDK 在同意流程结束后调用。
     func start() {
+        if started && activeSession != session { invalidateConsent() }
         guard !started, config.enabled, NPStartupPolicy.hasAdMobAppID else { return }
         policy.installTime()
+        activeSession = session
         started = true
         MobileAds.shared.requestConfiguration.testDeviceIdentifiers = config.testDeviceIds
         if mobileAdsReady { preload(); return }
@@ -83,10 +92,13 @@ public final class NPAds: NSObject {
         }
     }
 
-    /// 权限刷新时丢弃上次授权下的素材和请求。正在展示的广告可以正常结算。
+    /// 撤回、换号或退出时一次性结束等待。旧委托随后到达时不再影响下一次展示。
     func invalidateConsent() {
         generation += 1
         started = false
+        activeSession = nil
+        let interrupted = showing
+        showing = nil
         clearDisplayAds()
         rewarded = nil
         interstitial = nil
@@ -94,6 +106,19 @@ public final class NPAds: NSObject {
         loadingInterstitial = false
         rewardedFailures = 0
         interstitialFailures = 0
+        if let state = interrupted { interrupt(state) }
+    }
+
+    private func interrupt(_ state: Showing) {
+        if state.playback.presented { emit(state.format, NPAdEvent.closed, state.placement) }
+        state.finish(state, NPError(NPErrorCode.ad, "Ad session changed"))
+    }
+
+    private func reportRevenue(_ id: ObjectIdentifier, value: AdValue, network: String?, unit: String, placement: String) {
+        let active = session
+        guard canDeliver, showing?.playback.acceptRevenue(id, active) == true else { return }
+        analytics.trackAdRevenue(value: value.value.doubleValue, currency: value.currencyCode,
+                                 network: network, adUnit: unit, placement: placement)
     }
 
     /// 玩家已通过的关卡数。每过一关调用一次，用于新手关卡保护；不调用则按 0 关处理，开了关卡保护的游戏将不会出插屏。
@@ -102,10 +127,10 @@ public final class NPAds: NSObject {
     }
 
     /// 激励视频现在能不能播：已加载好，并且没有被每日上限、冷却时间拦下。用来决定“看广告”按钮是否可点。
-    public var isRewardedReady: Bool { started && rewarded != nil && policy.checkRewarded() == nil }
+    public var isRewardedReady: Bool { canDeliver && showing == nil && rewarded != nil && policy.checkRewarded() == nil }
 
     /// 插屏现在能不能出。
-    public var isInterstitialReady: Bool { started && interstitial != nil && policy.checkInterstitial() == nil }
+    public var isInterstitialReady: Bool { canDeliver && showing == nil && interstitial != nil && policy.checkInterstitial() == nil }
 
     /// 预加载。SDK 会自动调用，游戏一般不用管。
     public func preload() {
@@ -191,7 +216,7 @@ public final class NPAds: NSObject {
     /// - Parameter placement: 广告位名称（如 "revive"、"double_coins"），只用于数据分析
     /// - Throws: 广告没准备好、被每日上限或冷却拦下时抛错（错误码 `NPErrorCode.ad`）。调用前可以先看 `isRewardedReady`。
     public func showRewarded(placement: String, from presenter: UIViewController? = nil) async throws -> NPRewardResult {
-        let block: NPAdPolicy.Block? = started ? policy.checkRewarded() : .disabled
+        let block: NPAdPolicy.Block? = canDeliver ? policy.checkRewarded() : .disabled
         guard block == nil, showing == nil, let ad = rewarded, let presenter = presenter ?? NPDialogs.topViewController() else {
             if rewarded == nil { preload() }
             throw NPError(NPErrorCode.ad, block.map { "Rewarded ad blocked: \($0.rawValue)" } ?? (showing != nil ? "Another ad is showing" : "Rewarded ad is not ready"))
@@ -206,26 +231,28 @@ public final class NPAds: NSObject {
             ad.serverSideVerificationOptions = options
         }
         let unit = config.rewardedUnitId
+        let id = ObjectIdentifier(ad)
         ad.paidEventHandler = { [weak self, weak ad] value in
             let network = ad?.responseInfo.loadedAdNetworkResponseInfo?.adSourceName
-            Task { @MainActor in self?.analytics.trackAdRevenue(value: value.value.doubleValue, currency: value.currencyCode, network: network, adUnit: unit, placement: placement) }
+            Task { @MainActor in self?.reportRevenue(id, value: value, network: network, unit: unit, placement: placement) }
         }
         ad.fullScreenContentDelegate = self
         return try await withCheckedThrowingContinuation { continuation in
-            showing = Showing(format: NPAdEvent.formatRewarded, placement: placement) { [weak self] state, error in
+            showing = Showing(playback: NPAdPlayback(ad: ad, session: session), format: NPAdEvent.formatRewarded, placement: placement) { [weak self] state, error in
                 self?.loadRewarded()
                 if let error = error {
                     continuation.resume(throwing: NPError(NPErrorCode.ad, "Rewarded ad failed to show: \((error as NSError).code) \(error.localizedDescription)"))
                 } else {
                     self?.policy.recordRewardedShown()
-                    continuation.resume(returning: NPRewardResult(rewarded: state.earned, rewardId: rewardId, rewardItem: state.item, rewardAmount: state.amount))
+                    continuation.resume(returning: NPRewardResult(rewarded: state.playback.earned, rewardId: rewardId, rewardItem: state.item, rewardAmount: state.amount))
                 }
             }
             ad.present(from: presenter) { [weak self, weak ad] in
-                guard let reward = ad?.adReward else { return }
-                self?.showing?.earned = true
-                self?.showing?.item = reward.type
-                self?.showing?.amount = reward.amount.intValue
+                guard let self, self.canDeliver, let reward = ad?.adReward else { return }
+                let active = self.session
+                guard self.showing?.playback.acceptReward(id, active) == true else { return }
+                self.showing?.item = reward.type
+                self.showing?.amount = reward.amount.intValue
             }
         }
     }
@@ -233,11 +260,18 @@ public final class NPAds: NSObject {
     /// 向服务器确认一次激励视频已通过 AdMob 的服务端校验。给“客户端发奖、后台开了服务端校验”的游戏用。
     /// AdMob 的回调通常在看完后几秒内到达，这里最多等约 10 秒；返回的 `verified` 为 true 才发奖。
     public func confirmReward(rewardId: String) async throws -> NPAdRewardStatus {
+        let owner = session
+        func checkOwner() throws {
+            guard owner == session else { throw NPError(NPErrorCode.ad, "Reward session changed") }
+        }
         var status = try await api.adRewardStatus(rewardId: rewardId)
+        try checkOwner()
         var attempts = 0
         while !status.verified && attempts < 6 {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            try checkOwner()
             status = try await api.adRewardStatus(rewardId: rewardId)
+            try checkOwner()
             attempts += 1
         }
         return status
@@ -249,7 +283,7 @@ public final class NPAds: NSObject {
     /// - Parameter placement: 广告位名称（如 "level_end"），只用于数据分析
     @discardableResult
     public func showInterstitial(placement: String, from presenter: UIViewController? = nil) async -> Bool {
-        let block: NPAdPolicy.Block? = started ? policy.checkInterstitial() : .disabled
+        let block: NPAdPolicy.Block? = canDeliver ? policy.checkInterstitial() : .disabled
         guard block == nil, showing == nil, let ad = interstitial, let presenter = presenter ?? NPDialogs.topViewController() else {
             NPLog.i("Interstitial skipped: \(block?.rawValue ?? (showing != nil ? "another ad is showing" : "not ready"))")
             if interstitial == nil && block == nil { preload() }
@@ -257,13 +291,14 @@ public final class NPAds: NSObject {
         }
         interstitial = nil
         let unit = config.interstitialUnitId
+        let id = ObjectIdentifier(ad)
         ad.paidEventHandler = { [weak self, weak ad] value in
             let network = ad?.responseInfo.loadedAdNetworkResponseInfo?.adSourceName
-            Task { @MainActor in self?.analytics.trackAdRevenue(value: value.value.doubleValue, currency: value.currencyCode, network: network, adUnit: unit, placement: placement) }
+            Task { @MainActor in self?.reportRevenue(id, value: value, network: network, unit: unit, placement: placement) }
         }
         ad.fullScreenContentDelegate = self
         return await withCheckedContinuation { continuation in
-            showing = Showing(format: NPAdEvent.formatInterstitial, placement: placement) { [weak self] _, error in
+            showing = Showing(playback: NPAdPlayback(ad: ad, session: session), format: NPAdEvent.formatInterstitial, placement: placement) { [weak self] _, error in
                 self?.loadInterstitial()
                 continuation.resume(returning: error == nil)
             }
@@ -272,7 +307,7 @@ public final class NPAds: NSObject {
     }
 
     private var mayLoadDisplayAds: Bool {
-        started && mobileAdsReady && config.enabled && !policy.adsRemoved && NicePlay.privacy.canRequestAds
+        canDeliver && mobileAdsReady && config.enabled && !policy.adsRemoved
     }
 
     private func clearDisplayAds() {
@@ -390,17 +425,18 @@ public final class NPAds: NSObject {
         }
         let unit = config.appOpenUnitId
         let ticket = displayTicket
+        let id = ObjectIdentifier(ad)
         ad.paidEventHandler = { [weak self, weak ad] value in
             Task { @MainActor in
                 guard let self, self.displayTicket == ticket, self.mayLoadDisplayAds else { return }
-                self.analytics.trackAdRevenue(value: value.value.doubleValue, currency: value.currencyCode,
-                    network: ad?.responseInfo.loadedAdNetworkResponseInfo?.adSourceName, adUnit: unit, placement: placement)
+                self.reportRevenue(id, value: value, network: ad?.responseInfo.loadedAdNetworkResponseInfo?.adSourceName,
+                                   unit: unit, placement: placement)
             }
         }
         ad.fullScreenContentDelegate = self
         return await withCheckedContinuation { continuation in
-            showing = Showing(format: NPAdEvent.formatAppOpen, placement: placement) { state, error in
-                continuation.resume(returning: state.presented && error == nil)
+            showing = Showing(playback: NPAdPlayback(ad: ad, session: session), format: NPAdEvent.formatAppOpen, placement: placement) { state, error in
+                continuation.resume(returning: state.playback.presented && error == nil)
             }
             ad.present(from: host)
         }
@@ -412,24 +448,27 @@ public final class NPAds: NSObject {
         if removed { interstitial = nil; clearDisplayAds() }
     }
 
-    private func finishShowing(_ error: Error?) {
-        guard let state = showing else { return }
+    private func finishShowing(_ id: ObjectIdentifier, _ error: Error?) {
+        guard let state = showing, state.playback.owns(id) else { return }
         showing = nil
+        guard canDeliver, state.playback.current(session) else { interrupt(state); return }
         if let error = error {
             errors.add(type: NPErrorReporter.LogType.ad, code: "\(state.format.uppercased())_SHOW_\((error as NSError).code)",
                        message: error.localizedDescription, detail: "placement=\(state.placement)")
         }
         let format = state.format
         if error == nil {
-            if state.rewardedFormat && state.earned {
+            if state.rewardedFormat && state.playback.earned {
                 analytics.builtin(NPEvents.adRewarded, ["placement": state.placement])
+                guard canDeliver, state.playback.current(session) else { interrupt(state); return }
                 emit(format, NPAdEvent.rewarded, state.placement)
             }
             emit(format, NPAdEvent.closed, state.placement)
         } else {
             emit(format, NPAdEvent.showFailed, state.placement)
         }
-        state.finish(state, error)
+        // 宿主可从关闭通知内同步退出或撤回。
+        state.finish(state, canDeliver && state.playback.current(session) ? error : NPError(NPErrorCode.ad, "Ad session changed"))
     }
 }
 
@@ -455,24 +494,27 @@ extension NPAds: BannerViewDelegate {
 
 extension NPAds: FullScreenContentDelegate {
     public nonisolated func adWillPresentFullScreenContent(_ ad: FullScreenPresentingAd) {
+        let id = ObjectIdentifier(ad as AnyObject)
         Task { @MainActor in
-            guard let state = self.showing, !state.presented else { return }
-            self.showing?.presented = true
+            let active = self.session
+            guard self.canDeliver, self.showing?.playback.acceptPresentation(id, active) == true, let state = self.showing else { return }
             if state.format == NPAdEvent.formatAppOpen {
                 self.appOpenPolicy.didShow(now: ProcessInfo.processInfo.systemUptime)
             } else if state.format == NPAdEvent.formatInterstitial {
                 self.policy.recordInterstitialShown()
                 self.analytics.builtin(NPEvents.adInterstitialShown, ["placement": state.placement])
             }
-            self.emit(state.format, NPAdEvent.shown, state.placement)
+            if self.showing?.playback.owns(id) == true { self.emit(state.format, NPAdEvent.shown, state.placement) }
         }
     }
 
     public nonisolated func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
-        Task { @MainActor in self.finishShowing(nil) }
+        let id = ObjectIdentifier(ad as AnyObject)
+        Task { @MainActor in self.finishShowing(id, nil) }
     }
 
     public nonisolated func ad(_ ad: FullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: Error) {
-        Task { @MainActor in self.finishShowing(error) }
+        let id = ObjectIdentifier(ad as AnyObject)
+        Task { @MainActor in self.finishShowing(id, error) }
     }
 }

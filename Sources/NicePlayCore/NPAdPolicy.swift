@@ -1,5 +1,53 @@
 import Foundation
 
+/// 授权撤回再同意、退出再登录也不能重新激活旧广告。仅保留本次展示所需的内存快照。
+@_spi(NativeCallbacks) public struct NPAdSession: Equatable {
+    private let generation: Int
+    private let userId: String
+    private let token: String?
+
+    public init(generation: Int, userId: String, token: String?) {
+        self.generation = generation
+        self.userId = userId
+        self.token = token
+    }
+}
+
+/// 广告委托由多个全屏格式共用。实例和会话都相符时，每类回调最多接受一次。
+@_spi(NativeCallbacks) public struct NPAdPlayback {
+    private let ad: AnyObject
+    private let session: NPAdSession
+    public private(set) var presented = false
+    public private(set) var earned = false
+    private var paid = false
+
+    public init(ad: AnyObject, session: NPAdSession) {
+        self.ad = ad
+        self.session = session
+    }
+
+    public func owns(_ id: ObjectIdentifier) -> Bool { ObjectIdentifier(ad) == id }
+    public func current(_ active: NPAdSession) -> Bool { session == active }
+
+    public mutating func acceptPresentation(_ id: ObjectIdentifier, _ active: NPAdSession) -> Bool {
+        guard !presented, owns(id), current(active) else { return false }
+        presented = true
+        return true
+    }
+
+    public mutating func acceptReward(_ id: ObjectIdentifier, _ active: NPAdSession) -> Bool {
+        guard !earned, owns(id), current(active) else { return false }
+        earned = true
+        return true
+    }
+
+    public mutating func acceptRevenue(_ id: ObjectIdentifier, _ active: NPAdSession) -> Bool {
+        guard !paid, owns(id), current(active) else { return false }
+        paid = true
+        return true
+    }
+}
+
 /// 广告策略：后台配置的新手保护、间隔、每日上限都在这里判断，计数存在本地。
 /// 数值为 0 表示这一项不限制。只管“能不能出”，不碰广告 SDK。规则和 Android SDK 完全一致。
 public final class NPAdPolicy: @unchecked Sendable {

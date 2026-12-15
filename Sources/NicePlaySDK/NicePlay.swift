@@ -17,6 +17,7 @@ public enum NicePlay {
     private static var storageScope: NPStorageScope!
     private static var initializeLoginProvider: (() -> Void)?
     private static var previousTrackingAuthorization: Bool?
+    private static var previousAnalytics: (firebase: Bool, adjust: Bool) = (false, false)
     private static var resumeAutomaticLogin = false
     private static var store: NPDeviceStore!
     private static var api: NPAPI!
@@ -238,8 +239,11 @@ public enum NicePlay {
                                     diagnostics: analytics.diagnosticsConsent)
         analytics.apply(policy, userId: session.currentUser?.offline == false ? session.currentUser?.userId : nil)
         let tracking = privacy.isTrackingAuthorized
-        if resetAds || previousTrackingAuthorization != tracking || !policy.canRequestAds { ads.invalidateConsent() }
+        let withdrawn = (previousAnalytics.firebase && !policy.firebase) || (previousAnalytics.adjust && !policy.adjust)
+        let invalidate = resetAds || previousTrackingAuthorization != tracking || !policy.canRequestAds || withdrawn
         previousTrackingAuthorization = tracking
+        previousAnalytics = (policy.firebase, policy.adjust)
+        if invalidate { ads.invalidateConsent() }
         if policy.canRequestAds { ads.start() }
     }
 
@@ -585,6 +589,7 @@ public enum NicePlay {
     private static func afterLogout() {
         features.reset()
         qr.reset()
+        ads.invalidateConsent()
         lastUserId = ""
         resumeAutomaticLogin = false
         Task { await roles.clear() }

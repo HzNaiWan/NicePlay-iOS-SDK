@@ -303,15 +303,22 @@ namespace NicePlay {
             const string key = "com.google.android.gms.ads.APPLICATION_ID";
             const string id = "ca-app-pub-3940256099942544~3347511713";
             var root = Path.Combine(Path.GetTempPath(), "niceplay-export-" + Guid.NewGuid().ToString("N"));
-            var dir = Directory.CreateDirectory(Path.Combine(root, "src", "main"));
+            var library = Path.Combine(root, "unityLibrary");
+            var launcher = Directory.CreateDirectory(Path.Combine(root, "launcher")).FullName;
+            var dir = Directory.CreateDirectory(Path.Combine(library, "src", "main"));
+            var gradle = Path.Combine(launcher, "build.gradle");
+            var libraryGradle = Path.Combine(library, "build.gradle");
             var xml = Path.Combine(dir.FullName, "AndroidManifest.xml");
             try {
                 File.WriteAllText(xml, "<manifest xmlns:android=\"" + ns + "\"><application/></manifest>");
+                const string originalGradle = "android.defaultConfig.manifestPlaceholders += [otherPlugin: 'keep']\n";
+                File.WriteAllText(gradle, originalGradle);
+                File.WriteAllText(libraryGradle, "// library");
                 var hook = new Editor.NicePlayAndroidPostProcess();
                 foreach (var value in new[] { null, "", " \t", " " + id + " ", id, null, "\n" }) {
                     var original = File.ReadAllText(xml);
                     Editor.NicePlaySettingsEditor.instance.admobAppIdAndroid = value;
-                    hook.OnPostGenerateGradleAndroidProject(root);
+                    hook.OnPostGenerateGradleAndroidProject(library);
                     if (string.IsNullOrWhiteSpace(value)) {
                         if (original != File.ReadAllText(xml)) throw new Exception("Empty AdMob setting changed the manifest");
                         continue;
@@ -323,10 +330,36 @@ namespace NicePlay {
                     if (entries.Count != 1 || entry.GetAttribute("name", ns) != key || entry.GetAttribute("value", ns) != id)
                         throw new Exception("Expected one trimmed AdMob app ID");
                 }
+                var settings = Editor.NicePlaySettingsEditor.instance;
+                var defaults = File.ReadAllText(gradle);
+                if (!defaults.Contains("niceplayTiktokHost: 'tiktok.invalid'") || !defaults.Contains("niceplayTiktokPath: '/niceplay/tiktok'"))
+                    throw new Exception("TikTok defaults missing in launcher");
+                settings.tiktokHostAndroid = " Login.Example.org ";
+                settings.tiktokPathAndroid = "/integration/tiktok";
+                hook.OnPostGenerateGradleAndroidProject(library);
+                var custom = File.ReadAllText(gradle);
+                hook.OnPostGenerateGradleAndroidProject(library);
+                if (!custom.StartsWith(originalGradle) || custom.Contains("tiktok.invalid") ||
+                    !custom.Contains("niceplayTiktokHost: 'login.example.org'") || !custom.Contains("niceplayTiktokPath: '/integration/tiktok'") ||
+                    custom != File.ReadAllText(gradle) || File.ReadAllText(libraryGradle) != "// library")
+                    throw new Exception("Custom TikTok launcher placeholders not applied idempotently");
+                settings.tiktokHostAndroid = "https://login.example.org";
+                try {
+                    hook.OnPostGenerateGradleAndroidProject(library);
+                    throw new Exception("Accepted a URL instead of a TikTok host");
+                } catch (UnityEditor.Build.BuildFailedException) {}
+                settings.tiktokHostAndroid = null;
+                settings.tiktokPathAndroid = null;
+                hook.OnPostGenerateGradleAndroidProject(library);
+                if (defaults != File.ReadAllText(gradle)) throw new Exception("Clearing TikTok settings retained previous channel");
             } finally {
                 File.Delete(xml);
+                File.Delete(gradle);
+                File.Delete(libraryGradle);
                 Directory.Delete(dir.FullName);
-                Directory.Delete(Path.Combine(root, "src"));
+                Directory.Delete(Path.Combine(library, "src"));
+                Directory.Delete(library);
+                Directory.Delete(launcher);
                 Directory.Delete(root);
             }
         }
@@ -335,7 +368,7 @@ namespace NicePlay {
 '@
 $androidHook = '#define UNITY_ANDROID' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root 'niceplay-unity/Editor/NicePlayAndroidPostProcess.cs') -Raw)
 $checked = Build-NicePlayCheck 'NicePlay.Check.ExportAndroid' @($androidHook, $androidExportCheck) $base
-Write-Host 'Optional AdMob Android manifest export ok'
+Write-Host 'Optional AdMob and TikTok launcher export ok'
 
 # Execute the real iOS export callback. Replace Xcode objects with an in-memory
 # plist and inert project writer, keeping file selection and copy on disk.

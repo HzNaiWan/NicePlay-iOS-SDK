@@ -1,3 +1,6 @@
+#if canImport(NicePlayCore)
+@_spi(NativeCallbacks) import NicePlayCore
+#endif
 import Foundation
 import StoreKit
 import UIKit
@@ -7,7 +10,7 @@ import UIKit
 /// 流程：服务器下单 → 调起 App Store 购买（带上订单的 appAccountToken）→ 把交易 ID 交给服务器校验入账 → 确认已发货或由服务器负责可靠补发 → 结束交易。
 /// 客户端发货须先确认已交付。中途断网、被杀进程都没关系，下次启动、登录或回到前台时会自动补单。
 ///
-/// iOS 上没有 MyCard：App Store 的包只能用内购。
+/// 本 SDK 在 iOS 上只提供 StoreKit 内购。
 @MainActor
 public final class NPPay {
     private let api: NPAPI
@@ -109,15 +112,15 @@ public final class NPPay {
         let channel = NPPayChannel.apple
         onEvent(NPEvents.purchaseStart, ["product": request.productCode, "channel": channel])
         do {
+            try checkSession(user?.token)
             return try await buy(request.withRole(lastRole()))
         } catch let error as NPError {
-            // 付款待确认不算失败：批准后会自动入账
-            if error.code != NPErrorCode.serverPurchasePending {
-                onEvent(error.isCancelled ? NPEvents.purchaseCancelled : NPEvents.purchaseFailed,
-                        ["product": request.productCode, "channel": channel, "code": String(error.code)])
+            if let name = NPPurchaseRules.checkoutErrorEvent(error, owner: user, current: currentUser(), token: api.client.token) {
+                onEvent(name, ["product": request.productCode, "channel": channel, "code": String(error.code)])
             }
             // 游戏配置可能已变化。迟到的拒绝不得让新登录的玩家看到上一笔订单的提示。
-            if error.code == NPErrorCode.serverGuestPayDisabled, user?.token == api.client.token {
+            try checkSession(user?.token)
+            if error.code == NPErrorCode.serverGuestPayDisabled {
                 onGuestPayBlocked(presenter)
             }
             throw error
@@ -129,7 +132,9 @@ public final class NPPay {
         let ticket: NPOrderTicket
         do {
             ticket = try await api.createOrder(payChannel: NPPayChannel.apple, request)
+            try checkSession(session)
         } catch let error as NPError {
+            try checkSession(session)
             report("ORDER_CREATE_\(error.code)", error, request.productCode)
             throw error
         }
@@ -164,9 +169,11 @@ public final class NPPay {
                 throw NPError(NPErrorCode.store, "Unknown purchase result")
             }
         } catch let error as NPError {
+            try checkSession(session)
             if !error.isCancelled && error.code != NPErrorCode.serverPurchasePending { report("PURCHASE_\(error.code)", error, request.productCode) }
             throw error
         } catch {
+            try checkSession(session)
             let wrapped = NPError(NPErrorCode.store, "STOREKIT: \(error.localizedDescription)")
             report("STOREKIT", wrapped, request.productCode)
             throw wrapped
@@ -200,6 +207,7 @@ public final class NPPay {
             }
             return order
         } catch let error as NPError {
+            try checkSession(session)
             retryBook.record(transaction.id, player: player, error: error)
             if !error.isNetwork { report("VERIFY_\(error.code)", error, transaction.productID) }
             throw error
@@ -310,7 +318,7 @@ public final class NPPay {
     private var loggedIn: Bool { !(api.client.token ?? "").isEmpty && !(playerId() ?? "").isEmpty }
 
     private func checkSession(_ session: String?) throws {
-        guard loggedIn, let session, !session.isEmpty, session == api.client.token else {
+        guard loggedIn, let session, !session.isEmpty, session == api.client.token, currentUser()?.token == session else {
             throw NPError(NPErrorCode.notLoggedIn, "Payment session changed")
         }
     }
@@ -334,7 +342,7 @@ public final class NPPay {
     }
 
     private func report(_ code: String, _ error: NPError, _ product: String) {
-        if error.isNetwork { return }
+        if error.isNetwork || error.isCancelled || error.code == NPErrorCode.serverPurchasePending { return }
         errors.add(type: NPErrorReporter.LogType.pay, code: code, message: error.message, detail: "product=\(product)")
     }
 }

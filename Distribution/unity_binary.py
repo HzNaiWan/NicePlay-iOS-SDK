@@ -124,6 +124,13 @@ def check_android(aar: Path, jar: Path):
         require(len(providers) == 1 and providers[0].get(ns + "enabled") == "false"
                 and providers[0].get(ns + "authorities") == "${applicationId}.mobileadsinitprovider",
                 "Android AAR must disable the AdMob startup provider")
+        links = [data for activity in app.findall("./application/activity")
+                 if activity.get(ns + "name") == "com.niceplay.sdk.auth.NpAuthActivity"
+                 for data in activity.findall("./intent-filter/data")]
+        require(len(links) == 1 and links[0].get(ns + "scheme") == "https"
+                and links[0].get(ns + "host") == "${niceplayTiktokHost}"
+                and links[0].get(ns + "pathPrefix") == "${niceplayTiktokPath}",
+                "Android AAR must preserve TikTok placeholders for the Unity launcher")
     with zipfile.ZipFile(jar) as core:
         require("com/niceplay/sdk/core/NpClient.class" in core.namelist(), "Missing Android core JAR")
         order = "com/niceplay/sdk/core/NpOrder.class"

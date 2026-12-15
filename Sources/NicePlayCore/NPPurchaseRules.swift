@@ -2,6 +2,15 @@ import Foundation
 
 /// 把购买凭据提交给服务器校验失败后，这笔购买接下来怎么办。规则见接口文档 /pay/verify。
 public enum NPPurchaseRules {
+    /// 旧购买的取消、失败与诊断不能记到新玩家名下。待处理只返回业务错误码。
+    @_spi(NativeCallbacks) public static func checkoutErrorEvent(_ error: NPError, owner: NPUser?,
+                                                                current: NPUser?, token: String?) -> String? {
+        guard let owner, let current, !owner.offline, !current.offline, !owner.userId.isEmpty, !owner.token.isEmpty,
+              owner.userId == current.userId, owner.token == current.token, owner.token == token,
+              error.code != NPErrorCode.serverPurchasePending else { return nil }
+        return error.isCancelled ? NPEvents.purchaseCancelled : NPEvents.purchaseFailed
+    }
+
     /// 未指定当前游戏策略时，保留默认要求绑定的行为及原有接口。
     public static func validateBuyer(_ user: NPUser?) throws {
         try validateBuyer(user, guestPayEnabled: false)

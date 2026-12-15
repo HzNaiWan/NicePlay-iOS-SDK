@@ -203,6 +203,9 @@ class DistributionTests(unittest.TestCase):
             f.writestr("AndroidManifest.xml", '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <application><provider android:name="com.google.android.gms.ads.MobileAdsInitProvider"
                 android:enabled="false" android:authorities="${applicationId}.mobileadsinitprovider"/>
+                <activity android:name="com.niceplay.sdk.auth.NpAuthActivity">
+                <intent-filter><data android:scheme="https" android:host="${niceplayTiktokHost}"
+                android:pathPrefix="${niceplayTiktokPath}"/></intent-filter></activity>
                 </application></manifest>''')
 
     def stage(self):
@@ -235,6 +238,18 @@ class DistributionTests(unittest.TestCase):
                 archive.writestr("classes.jar", classes)
                 archive.writestr("AndroidManifest.xml", invalid)
             with self.assertRaisesRegex(ValueError, "AdMob startup provider"):
+                u.check_android(self.aar, self.maven / f"niceplay-core/{b.VERSION}/niceplay-core-{b.VERSION}.jar")
+
+    def test_unity_rejects_pre_resolved_tiktok_redirects(self):
+        with zipfile.ZipFile(self.aar) as archive:
+            classes = archive.read("classes.jar")
+            manifest = archive.read("AndroidManifest.xml")
+        for key, value in [(b"${niceplayTiktokHost}", b"tiktok.invalid"),
+                           (b"${niceplayTiktokPath}", b"/niceplay/tiktok")]:
+            with zipfile.ZipFile(self.aar, "w") as archive:
+                archive.writestr("classes.jar", classes)
+                archive.writestr("AndroidManifest.xml", manifest.replace(key, value))
+            with self.assertRaisesRegex(ValueError, "TikTok placeholders"):
                 u.check_android(self.aar, self.maven / f"niceplay-core/{b.VERSION}/niceplay-core-{b.VERSION}.jar")
 
     def test_missing_simulator(self):

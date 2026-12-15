@@ -1,5 +1,5 @@
 import XCTest
-@testable import NicePlayCore
+@_spi(NativeCallbacks) @testable import NicePlayCore
 
 final class ClientTests: XCTestCase {
     func testSignsEveryRequestAndSendsToken() async throws {
@@ -302,6 +302,54 @@ final class AdPolicyTests: XCTestCase {
 }
 
 final class RulesAndReporterTests: XCTestCase {
+    func testCheckoutFailureBelongsOnlyToTheOriginalOnlineSession() {
+        let owner = NPUser(json: ["userId": "one", "token": "old"])
+        func event(_ code: Int, _ user: NPUser?, _ token: String?) -> String? {
+            NPPurchaseRules.checkoutErrorEvent(NPError(code, ""), owner: owner, current: user, token: token)
+        }
+        XCTAssertNil(event(2205, owner, "old"))
+        XCTAssertEqual(event(2204, owner, "old"), NPEvents.purchaseFailed)
+        XCTAssertEqual(event(NPErrorCode.cancelled, owner, "old"), NPEvents.purchaseCancelled)
+        for code in [NPErrorCode.notLoggedIn, NPErrorCode.cancelled, 2212] {
+            XCTAssertNil(event(code, nil, nil))
+            XCTAssertNil(event(code, owner, "new"))
+            XCTAssertNil(event(code, NPUser(json: ["userId": "two", "token": "new"]), "new"))
+            XCTAssertNil(event(code, NPUser(json: ["userId": "one", "token": "new"]), "new"))
+        }
+    }
+
+    func testFullScreenCallbacksNeedTheSameAdPlayerSessionAndGrant() {
+        let ad = NSObject(), nextAd = NSObject()
+        let same = NPAdSession(generation: 1, userId: "one", token: "old")
+        let other = ObjectIdentifier(nextAd), original = ObjectIdentifier(ad)
+        var state = NPAdPlayback(ad: ad, session: same)
+        XCTAssertFalse(state.owns(other))
+        XCTAssertFalse(state.acceptPresentation(other, same))
+        XCTAssertFalse(state.acceptReward(other, same))
+        XCTAssertFalse(state.acceptRevenue(other, same))
+        for stale in [
+            NPAdSession(generation: 1, userId: "two", token: "new"),
+            NPAdSession(generation: 1, userId: "one", token: "new"),
+            NPAdSession(generation: 1, userId: "", token: nil),
+            NPAdSession(generation: 2, userId: "one", token: "old")
+        ] {
+            XCTAssertFalse(state.current(stale))
+            XCTAssertFalse(state.acceptPresentation(original, stale))
+            XCTAssertFalse(state.acceptReward(original, stale))
+            XCTAssertFalse(state.acceptRevenue(original, stale))
+        }
+        XCTAssertTrue(state.acceptPresentation(original, same))
+        XCTAssertTrue(state.acceptReward(original, same))
+        XCTAssertTrue(state.acceptRevenue(original, same))
+        XCTAssertFalse(state.acceptPresentation(original, same))
+        XCTAssertFalse(state.acceptReward(original, same))
+        XCTAssertFalse(state.acceptRevenue(original, same))
+        state = NPAdPlayback(ad: nextAd, session: same)
+        XCTAssertFalse(state.owns(original))
+        XCTAssertFalse(state.acceptReward(original, same))
+        XCTAssertFalse(state.earned)
+    }
+
     func testAppleSettlementRequiresPaidOrderBoundToTicket() {
         let valid: JSON = ["status": 2, "payChannel": "APPLE", "orderId": "1001", "productCode": "coins"]
         XCTAssertNoThrow(try NPPurchaseRules.validateSettlement(NPOrder(json: valid), expectedOrderId: "1001"))
