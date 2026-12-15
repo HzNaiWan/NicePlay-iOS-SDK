@@ -385,10 +385,14 @@ public struct NPPurchaseRequest {
     public var roleName: String?
     public var cpOrderId: String?
     public var extra: String?
+    /// 可选运营入口。仅支持 entryScene、viewId 和 blockId，不传任意透传内容。
+    public var opsContext: [String: String]?
 
-    public init(productCode: String, serverId: Int? = nil, roleId: String? = nil, roleName: String? = nil, cpOrderId: String? = nil, extra: String? = nil) {
+    public init(productCode: String, serverId: Int? = nil, roleId: String? = nil, roleName: String? = nil, cpOrderId: String? = nil, extra: String? = nil,
+                opsContext: [String: String]? = nil) {
         self.productCode = productCode; self.serverId = serverId; self.roleId = roleId
         self.roleName = roleName; self.cpOrderId = cpOrderId; self.extra = extra
+        self.opsContext = NPOps.checkoutContext(opsContext)
     }
 
     /// 没填角色的下单参数，用最近一次上报的角色补上（区服 ID 是数字时才补区服）
@@ -408,6 +412,7 @@ public struct NPPurchaseRequest {
         if let roleName = roleName { json["roleName"] = roleName }
         if let cpOrderId = cpOrderId { json["cpOrderId"] = cpOrderId }
         if let extra = extra { json["extra"] = extra }
+        if let context = NPOps.checkoutContext(opsContext) { json["opsContext"] = context }
         return json
     }
 }

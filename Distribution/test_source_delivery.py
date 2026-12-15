@@ -32,6 +32,8 @@ class SourceDeliveryTests(unittest.TestCase):
             files = s.unity_files(s.ios_files())
         self.assertIn("Runtime/Internal/NativeAdapters.cs", files)
         self.assertIn("Runtime/NicePlaySDK.cs", files)
+        self.assertIn("Runtime/NicePlayOps.cs", files)
+        self.assertIn("Runtime/NicePlayOps.cs.meta", files)
         self.assertIn("Samples~/Demo/NicePlayDemo.cs", files)
         self.assertTrue(files[s.IOS_EDITOR].startswith(b"#define NICEPLAY_SOURCE_DISTRIBUTION\n"))
         self.assertNotIn(s.SWIFT_ENTRY + "NPPreview.swift", files)

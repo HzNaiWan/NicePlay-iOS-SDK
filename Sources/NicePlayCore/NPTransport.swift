@@ -25,15 +25,30 @@ public protocol NPTransport {
     func execute(_ request: NPHTTPRequest) async throws -> NPHTTPResponse
 }
 
+private final class NPRejectRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public final class NPURLSessionTransport: NPTransport {
     private let session: URLSession
 
-    public init(timeout: TimeInterval = 15) {
+    public init(timeout: TimeInterval = 15, rejectRedirects: Bool = false) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeout
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpCookieStorage = nil
-        session = URLSession(configuration: configuration)
+        if rejectRedirects {
+            configuration.urlCredentialStorage = nil
+            configuration.urlCache = nil
+            configuration.httpShouldSetCookies = false
+            session = URLSession(configuration: configuration, delegate: NPRejectRedirects(), delegateQueue: nil)
+        } else {
+            session = URLSession(configuration: configuration)
+        }
     }
 
     public func execute(_ request: NPHTTPRequest) async throws -> NPHTTPResponse {

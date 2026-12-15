@@ -1,4 +1,8 @@
-# NICEPLAY iOS SDK 0.3.6
+# NICEPLAY iOS SDK 0.3.7
+
+## 运营统计
+
+游戏登录并独立取得授权后调用 `NicePlay.ops.setConsent(true)`。返回 true 表示已记录选择。以 `NicePlay.ops.status` 判断是否已取得规则。pending 时异步等候，ready 后再用 `await NicePlay.ops.report(...)` 记录本次会话的真实动作，disabled 时停止。不要阻塞游戏启动。可玩状态变化时调用 `NicePlay.ops.setPlayable(...)`。撤回时调用 `NicePlay.ops.setConsent(false)`。queued 仅表示已在本地排队。
 
 适用于 iOS 15 及以上，使用 Swift 5 语言模式。源码包包含协议核心 NicePlayCore、游戏接入模块 NicePlaySDK 和示例应用。
 

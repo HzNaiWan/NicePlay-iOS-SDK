@@ -76,7 +76,7 @@ namespace Scripting {public class PreserveAttribute:Attribute{}}
 namespace AOT {public class MonoPInvokeCallbackAttribute:Attribute {public MonoPInvokeCallbackAttribute(Type t){}}}
 '@
 $unity = Build-NicePlayCheck "UnityEngine" @($stubs) $base
-$files = @("NicePlaySDK.cs","NicePlayModels.cs","Internal/NicePlayBridge.cs","Internal/NicePlayJson.cs") | ForEach-Object { Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/$_") -Raw }
+$files = @("NicePlaySDK.cs","NicePlayModels.cs","NicePlayOps.cs","Internal/NicePlayBridge.cs","Internal/NicePlayJson.cs") | ForEach-Object { Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/$_") -Raw }
 $files += '[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("NicePlay.Runtime")]'
 $core=Build-NicePlayCheck "NicePlay.Core" $files ($base+@($unity))
 foreach ($platform in @("UNITY_EDITOR","UNITY_ANDROID","UNITY_IOS")){

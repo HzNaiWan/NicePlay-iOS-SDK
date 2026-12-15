@@ -36,6 +36,8 @@ public enum NicePlay {
     private static var started = false
     private static var observers: [NSObjectProtocol] = []
 
+    /// 独立的运营埋点。玩家明确选择后调用 setConsent，进入可玩状态后调用 setPlayable。
+    public private(set) static var ops: NPOps!
     /// 支付
     public private(set) static var pay: NPPay!
     /// 广告
@@ -113,6 +115,8 @@ public enum NicePlay {
         roles = NPRoleTracker(api: api, store: store)
         analytics = NPAnalytics(options: options, api: api, store: store, cachedPlayer: session.cachedUser()?.userId)
         privacy = NPPrivacy(agreement: agreement, debug: options.debug) { options.region.isEmpty ? NPDevice.country : options.region }
+        ops = NPOps(client: client, store: store, agreementVersion: { initConfig.privacy.agreementVersion },
+                    privacy: { featuresReady })
         privacy.onConsentChanged = { applyPermissions(resetAds: true) }
         analytics.onConsentChanged = { applyPermissions() }
         privacy.onAgreementChanged = { accepted in
@@ -120,7 +124,7 @@ public enum NicePlay {
             syncConsent()
         }
         ads = NPAds(api: api, policy: adPolicy, analytics: analytics, errors: errors) { session.currentUser?.userId ?? "" }
-        pay = NPPay(api: api, store: store, errors: errors,
+        pay = NPPay(api: api, ops: ops, store: store, errors: errors,
                     onEntitlements: { owned in
                         let code = initConfig.ads.removeAdsProductCode
                         if !code.isEmpty { ads.onAdsRemovedChanged(owned.contains(code)) }
@@ -150,6 +154,7 @@ public enum NicePlay {
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
+                ops.setForeground(false)
                 analytics.suspendFirebase()
                 ads.didEnterBackground()
                 guard started, privacy.started else { return }
@@ -218,7 +223,10 @@ public enum NicePlay {
         }
         // 首次离线且没有有效配置时，保留离线游客能力，不启动第三方数据采集。
         if initConfig.appId == options.appId {
-            guard await privacy.runStartupFlow(from: presenter) else { throw NPError(NPErrorCode.cancelled, "Privacy policy was declined") }
+            guard await privacy.runStartupFlow(from: presenter) else {
+                ops.privacyChanged()
+                throw NPError(NPErrorCode.cancelled, "Privacy policy was declined")
+            }
             api.client.deviceId = storageScope.installationId(in: store)
             privacy.started = true
             if initConfig.loginChannel(NPAuthType.facebook) != nil {
@@ -230,6 +238,8 @@ public enum NicePlay {
             }
         }
         started = true
+        ops.privacyChanged()
+        ops.setForeground(UIApplication.shared.applicationState == .active)
         applyPermissions()
         if result != nil { Task { await refreshLogPolicy() } }
     }
@@ -372,12 +382,16 @@ public enum NicePlay {
     }
 
     private static func notifyBindingsChanged() {
-        if let user = session.currentUser { onBindingsChanged?(user) }
+        if let user = session.currentUser {
+            ops.session(playerId: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
+            onBindingsChanged?(user)
+        }
     }
 
     /// 退出登录。没网也能退出。完成后触发 `onLogout`。
     public static func logout() async {
         guard initialized else { return }
+        ops.session(playerId: nil, token: nil)
         await session.logout()
         afterLogout()
     }
@@ -555,6 +569,7 @@ public enum NicePlay {
         }
         if !user.userId.isEmpty { lastUserId = user.userId }
         guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return }
+        ops.session(playerId: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
         analytics.runtime.changeSession(user: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
         if !user.offline {
             pay.onSessionReady()
@@ -587,6 +602,7 @@ public enum NicePlay {
     }
 
     private static func afterLogout() {
+        ops.session(playerId: nil, token: nil)
         features.reset()
         qr.reset()
         ads.invalidateConsent()
@@ -612,6 +628,7 @@ public enum NicePlay {
     /// 应用回到前台：离线的补登录，补单，上报攒着的错误，补加载广告。
     private static func onForeground() {
         guard initialized, started else { return }
+        ops.setForeground(true)
         applyPermissions()
         Task {
             if !privacy.started {

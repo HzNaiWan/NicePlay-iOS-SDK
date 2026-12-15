@@ -1,0 +1,412 @@
+import Foundation
+import CoreFoundation
+
+/// 独立的产品运营统计。只允许当前联网登录的玩家选择授权，启动时默认不采集。
+@MainActor
+public final class NPOps {
+    private struct Scope: Codable, Equatable {
+        let environment: String
+        let version: Int64
+        let epoch: Int64
+        let events: Set<String>
+    }
+
+    private struct Policy: Codable {
+        var granted = false
+        var pending = false
+        var agreement = 0
+        var rules: Scope?
+        var file = UUID()
+        var day: Int64?
+    }
+
+    private struct Ticket {
+        let expires: Int64
+        let issued: Int64
+        let received: Int64
+        let target: String
+        let bearer: String
+    }
+
+    private let client: NPClient
+    private let store: NPStore
+    private let journal: NPOpsJournal
+    private let privacy: () -> Bool
+    private let agreementVersion: () -> Int
+    private let upload: NPTransport
+    private let automatic: Bool
+    private var owner = ""
+    private var token = ""
+    private var key = ""
+    private var revision: UInt64 = 0
+    private var policy = Policy()
+    private var ticket: Ticket?
+    private var remoteDisabled = false
+    private var foreground = false
+    private var playable = false
+    private var worker: Task<Void, Never>?
+    private var running = false
+    private var pendingWrites = 0
+    private var added = 0
+    /// 已停采、上报方变化或自定义事件定义版本变化而跳过的排队事件总数。
+    public private(set) var droppedOnConfigChange = 0
+    private var failures = 0
+    private var retryAt: Int64 = 0
+    private var flushAt: Int64?
+
+    public init(client: NPClient, store: NPStore, directory: URL? = nil,
+                upload: NPTransport = NPURLSessionTransport(rejectRedirects: true),
+                automatic: Bool = true, agreementVersion: @escaping () -> Int = { 1 },
+                privacy: @escaping () -> Bool) {
+        self.client = client
+        self.store = store
+        self.upload = upload
+        self.automatic = automatic
+        self.privacy = privacy
+        self.agreementVersion = agreementVersion
+        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        journal = NPOpsJournal(directory: directory ?? cache.appendingPathComponent("niceplay.ops", isDirectory: true))
+    }
+
+    deinit { worker?.cancel() }
+
+    // 本地时间可略早于授权完成时间。首次事件最早只能发生在本次签发之后。
+    private var eventNow: Int64 {
+        let now = client.serverNow()
+        guard let ticket else { return now }
+        return ticket.issued + max(0, now - ticket.received)
+    }
+    private var loggedIn: Bool { !owner.isEmpty && !token.isEmpty && client.token == token }
+    private var authorized: Bool { loggedIn && privacy() && policy.granted && !policy.pending && policy.agreement == agreementVersion() }
+    private func active(_ version: UInt64) -> Bool { revision == version && authorized }
+
+    private func persist() {
+        guard !key.isEmpty, let data = try? JSONEncoder().encode(policy) else { return }
+        store.set(key, String(decoding: data, as: UTF8.self))
+    }
+
+    private func discard() {
+        journal.remove(policy.file)
+        policy.file = UUID()
+        policy.rules = nil
+        policy.day = nil
+        ticket = nil
+        flushAt = nil
+        added = 0
+    }
+
+    /// 由 SDK 在会话提交、离线、切号、退出时调用。令牌不进入持久存储。
+    public func session(playerId: String?, token login: String?) {
+        let id = playerId ?? ""
+        let next = login ?? ""
+        if owner == id && token == next { return }
+        remoteDisabled = false
+        revision &+= 1
+        if !owner.isEmpty && id != owner {
+            discard()
+            persist()
+            playable = false
+        }
+        ticket = nil
+        failures = 0
+        retryAt = 0
+        owner = id
+        token = next
+        policy = Policy()
+        key = ""
+        worker?.cancel()
+        worker = nil
+        guard loggedIn else { return }
+        let identity = [client.config.appId, client.config.baseURL, owner].joined(separator: "\n")
+        key = "np.ops." + NPSigner.sha256Hex(Data(identity.utf8))
+        if let saved = store.string(key),
+           let previous = try? JSONDecoder().decode(Policy.self, from: Data(saved.utf8)) {
+            policy = previous
+            if policy.rules != nil { flushAt = 0 }
+        }
+        privacyChanged()
+        schedule()
+    }
+
+    public func privacyChanged() {
+        if policy.granted && (!privacy() || policy.agreement != agreementVersion()) { _ = setConsent(false) }
+    }
+
+    /// true 仅表示该选择已在本机记录。服务端确认授权并下发配置前不会开始采集。
+    @discardableResult
+    public func setConsent(_ granted: Bool) -> Bool {
+        guard loggedIn, !granted || privacy() else { return false }
+        if granted && policy.granted && policy.agreement == agreementVersion() { schedule(); return true }
+        revision &+= 1
+        discard()
+        if !granted { playable = false }
+        policy.granted = granted
+        remoteDisabled = false
+        policy.agreement = agreementVersion()
+        policy.pending = true
+        failures = 0
+        retryAt = 0
+        persist()
+        schedule()
+        return true
+    }
+
+    /// Local enqueue readiness. Existing rules allow offline queuing during ticket refresh.
+    public var status: String {
+        guard loggedIn, policy.granted, privacy(), policy.agreement == agreementVersion(), !remoteDisabled else {
+            return "disabled"
+        }
+        return policy.pending || policy.rules == nil ? "pending" : "ready"
+    }
+
+    public func setForeground(_ value: Bool) {
+        foreground = value
+        schedule(force: true)
+    }
+
+    public func setPlayable(_ value: Bool) {
+        playable = value && loggedIn && privacy()
+        schedule()
+    }
+
+    private func schedule(force: Bool = false) {
+        guard automatic, loggedIn, policy.granted || policy.pending else { return }
+        if worker == nil {
+            worker = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    if !self.policy.pending && !self.policy.granted {
+                        self.worker = nil
+                        return
+                    }
+                    if self.foreground || self.policy.pending { await self.process() }
+                }
+            }
+        }
+        Task { [weak self] in await self?.process(force: force) }
+    }
+
+    nonisolated static func identifier(_ text: String) -> Bool {
+        text.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}\z"#, options: .regularExpression) != nil
+    }
+
+    nonisolated static func validURL(_ text: String) -> Bool {
+        guard let parts = URLComponents(string: text), parts.scheme == "https",
+              !(parts.host ?? "").isEmpty, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, parts.port == nil || parts.port == 443 else { return false }
+        return parts.percentEncodedPath == "/sdk/client/v1/ops/events/batch"
+    }
+
+    public nonisolated static func checkoutContext(_ input: [String: String]?) -> [String: String]? {
+        guard let input, let scene = input["entryScene"], ["shop", "energy_low", "order"].contains(scene) else { return nil }
+        var result = ["entryScene": scene]
+        for field in ["viewId", "blockId"] {
+            if let value = input[field], !value.isEmpty {
+                guard identifier(value) else { return nil }
+                result[field] = value
+            }
+        }
+        guard scene != "energy_low" || result["blockId"] != nil else { return nil }
+        return result
+    }
+
+    public func allowsCheckout(playerId: String) -> Bool {
+        authorized && policy.rules != nil && owner == playerId
+    }
+
+    /// 仅用于真正调起商店的订单。恢复购买、补单与验单均不经过该入口。
+    public func checkoutStarted(playerId: String, orderId: String) {
+        guard allowsCheckout(playerId: playerId), Self.identifier(orderId) else { return }
+        let version = revision
+        let now = eventNow
+        Task {
+            guard active(version) else { return }
+            _ = await enqueue("checkout_start", ["orderId": orderId], nil, "start-" + orderId, now)
+        }
+    }
+
+    @discardableResult
+    public func reportOfferView(productId: String, viewId: String, entryScene: String, blockId: String? = nil) async -> String {
+        var params: [String: String] = ["viewId": viewId, "entryScene": entryScene]
+        if let blockId { params["blockId"] = blockId }
+        guard Self.identifier(productId), Self.identifier(viewId), Self.checkoutContext(params) != nil else { return "invalid" }
+        params["productId"] = productId
+        return await report("offer_view", params: params, eventId: "offer-" + viewId)
+    }
+
+    /// queued 表示已持久化到重试队列，最终收件以数据服务逐条回执为准。
+    @discardableResult
+    public func report(_ eventName: String, params: [String: Any], boardId: String? = nil,
+                       eventId: String = UUID().uuidString) async -> String {
+        guard !["daily_active", "checkout_start", "pay_success", "purchase_granted", "refund"].contains(eventName) else { return "invalid" }
+        return await enqueue(eventName, params, boardId, eventId, eventNow)
+    }
+
+    private func enqueue(_ name: String, _ params: JSON, _ board: String?, _ id: String, _ time: Int64) async -> String {
+        guard authorized, let scope = policy.rules,
+              name == "checkout_start" || scope.events.contains(name) else { return "disabled" }
+        guard Self.identifier(id), board.map(Self.identifier) ?? true,
+              name.range(of: #"\A[a-z][a-z0-9_]{1,47}\z"#, options: .regularExpression) != nil,
+              NPOpsSchema.valid(name, params: params, board: board) else { return "invalid" }
+        guard pendingWrites < 256 else { return "full" }
+        var event: JSON = ["eventName": name, "eventId": id, "params": params, "eventTime": time]
+        if let board { event["boardId"] = board }
+        guard JSONSerialization.isValidJSONObject(event),
+              let bytes = try? JSONSerialization.data(withJSONObject: event), bytes.count <= 8192 else { return "invalid" }
+        let version = revision
+        let file = policy.file
+        pendingWrites += 1
+        let result = await withCheckedContinuation { continuation in
+            journal.append(bytes, to: file, version: scope.version) { continuation.resume(returning: $0) }
+        }
+        pendingWrites -= 1
+        guard active(version), file == policy.file else { return "disabled" }
+        if result == "queued" {
+            added += 1
+            if flushAt == nil { flushAt = client.serverNow() + 10_000 }
+            if added >= 20 || name == "checkout_start" { schedule(force: true) }
+        }
+        return result
+    }
+
+    private func signal(_ path: String, body: JSON, owner: String) async throws -> Any? {
+        try await client.call("POST", "/ops/" + path, body: body, requireLogin: true, expectedToken: owner)
+    }
+
+    private static func flag(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
+
+    private enum Failure: Error { case retry }
+
+    /// 网络等待期间允许切号、撤权与追加。恢复执行时必须再次核对版本和令牌。
+    func process(force: Bool = false) async {
+        guard loggedIn, !running, !Task.isCancelled else { return }
+        if policy.granted && (!privacy() || policy.agreement != agreementVersion()) { return }
+        guard policy.pending || authorized else { return }
+        let now = client.serverNow()
+        guard now >= retryAt else { return }
+        running = true
+        defer { running = false }
+        let version = revision
+        let login = token
+        do {
+            if policy.pending {
+                let body: JSON = ["granted": policy.granted, "policyVersion": 1]
+                let response = try await signal("consent", body: body, owner: login) as? JSON
+                guard revision == version && loggedIn else { return }
+                guard let response, Self.flag(response["granted"]) == policy.granted,
+                      Self.flag(response["synced"]) == true else { throw Failure.retry }
+                policy.pending = false
+                persist()
+            }
+            guard active(version) else { return }
+            if ticket == nil || ticket!.expires < eventNow + 10_000 {
+                let response = try await signal("ticket", body: [:], owner: login) as? JSON
+                guard active(version) else { return }
+                guard let response, let enabled = Self.flag(response["enabled"]) else { throw Failure.retry }
+                if !enabled {
+                    remoteDisabled = true
+                    discard()
+                    persist()
+                    retryAt = now + 60_000
+                    return
+                }
+                try updateTicket(response, now: now)
+            }
+            let activityTime = eventNow
+            let day = (activityTime + 28_800_000) / 86_400_000
+            if foreground && playable && day > (policy.day ?? -1) && policy.rules?.events.contains("daily_active") == true {
+                let result = await enqueue("daily_active", [:], nil, UUID().uuidString, activityTime)
+                guard active(version) else { return }
+                if result == "queued" { policy.day = day; persist() }
+            }
+            if let flushAt, force || flushAt <= now || added >= 20 {
+                for _ in 0..<4 {
+                    guard active(version), self.flushAt != nil else { break }
+                    try await flush(version: version, login: login, now: now)
+                }
+            }
+            guard active(version) else { return }
+            failures = 0
+            retryAt = 0
+        } catch {
+            guard revision == version else { return }
+            failures = min(failures + 1, 8)
+            retryAt = client.serverNow() + (1_000 << failures)
+        }
+    }
+
+    private func updateTicket(_ data: JSON, now: Int64) throws {
+        guard data.str("playerId") == owner, data.str("gameId") == client.config.appId,
+              data.str("platform") == "ios", data.str("source") == "client",
+              let events = data["events"] as? [String], let environment = data["environment"] as? String,
+              ["SANDBOX", "PRODUCTION"].contains(environment),
+              let epoch = data["epoch"] as? Int64, epoch > 0, let version = data["version"] as? Int64, version > 0,
+              let expiry = data["exp"] as? Int64, let issued = data["serverTime"] as? Int64,
+              issued > 0, issued >= now - 300_000, issued <= now + 300_000, expiry > issued, expiry - issued <= 120_000,
+              let target = data["uploadUrl"] as? String, Self.validURL(target),
+              let bearer = data["ticket"] as? String, !bearer.isEmpty,
+              bearer.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { throw Failure.retry }
+        let next = Scope(environment: environment, version: version, epoch: epoch, events: Set(events))
+        if policy.rules != next {
+            // 同一玩家、环境和授权轮次下，固定协议事件可以按新配置复核。自定义事件另核版本。
+            if policy.rules?.environment != next.environment || policy.rules?.epoch != next.epoch {
+                discard()
+            }
+            policy.rules = next
+            persist()
+        }
+        remoteDisabled = false
+        ticket = Ticket(expires: expiry, issued: issued, received: client.serverNow(), target: target, bearer: bearer)
+    }
+
+    private func flush(version: UInt64, login: String, now: Int64) async throws {
+        let file = policy.file
+        guard let scope = policy.rules else { return }
+        let batch = try await journal.batch(file, now: eventNow, version: scope.version, enabled: scope.events)
+        guard active(version), let ticket else { return }
+        guard batch.segment != nil else {
+            flushAt = added == 0 ? nil : now + 10_000
+            return
+        }
+        var done = Set<Int>()
+        if let first = batch.entries.first, first.checkout {
+            let event = try JSONSerialization.jsonObject(with: first.bytes) as? JSON
+            guard let event, var body = event["params"] as? JSON else { throw Failure.retry }
+            body["eventId"] = first.id
+            body["eventTime"] = event["eventTime"]
+            do {
+                _ = try await signal("checkout-start", body: body, owner: login)
+            } catch let error as NPError where [2006, 2203, 2210].contains(error.code) {}
+            done.insert(0)
+        } else if !batch.entries.isEmpty {
+            let items = try batch.entries.map { try JSONSerialization.jsonObject(with: $0.bytes) }
+            let envelope: JSON = ["schemaVersion": 1, "batchId": UUID().uuidString, "events": items]
+            let body = try JSONSerialization.data(withJSONObject: envelope)
+            guard body.count <= 65_536, ticket.expires > eventNow, active(version) else { throw Failure.retry }
+            let request = NPHTTPRequest(method: "POST", url: ticket.target,
+                headers: ["Authorization": "Bearer " + ticket.bearer, "Content-Type": "application/json"], body: body)
+            let response = try await upload.execute(request)
+            guard active(version) else { return }
+            if [401, 403].contains(response.status) { self.ticket = nil }
+            guard response.status == 200,
+                  let result = try JSONSerialization.jsonObject(with: response.body) as? JSON, result["code"] as? Int == 0,
+                  let receipts = (result["data"] as? JSON)?["results"] as? [JSON],
+                  receipts.count == batch.entries.count else { throw Failure.retry }
+            for (index, receipt) in receipts.enumerated() {
+                guard receipt["eventId"] as? String == batch.entries[index].id else { throw Failure.retry }
+                if ["accepted", "duplicate", "invalid", "conflict"].contains(receipt.str("status")) { done.insert(index) }
+            }
+        }
+        guard active(version) else { return }
+        let remaining = try await journal.commit(file, batch: batch, finished: done)
+        guard active(version) else { return }
+        droppedOnConfigChange += batch.discarded
+        added = max(0, added - batch.entries.count - batch.discarded)
+        flushAt = remaining ? now + 1_000 : (added == 0 ? nil : now + 10_000)
+        if done.count < batch.entries.count { throw Failure.retry }
+    }
+}

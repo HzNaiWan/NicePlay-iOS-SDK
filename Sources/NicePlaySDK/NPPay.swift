@@ -14,6 +14,7 @@ import UIKit
 @MainActor
 public final class NPPay {
     private let api: NPAPI
+    private let ops: NPOps
     private let retryBook: NPPurchaseRetryBook
     private let currentUser: () -> NPUser?
     private let guestPayEnabled: () -> Bool
@@ -34,11 +35,12 @@ public final class NPPay {
     private var reportedOrders = Set<String>()
     private var reportedMissing = ""
 
-    init(api: NPAPI, store: NPStore, errors: NPErrorReporter, onEntitlements: @escaping (Set<String>) -> Void, onPaid: @escaping (NPOrder, NPProduct?) -> Void,
+    init(api: NPAPI, ops: NPOps, store: NPStore, errors: NPErrorReporter, onEntitlements: @escaping (Set<String>) -> Void, onPaid: @escaping (NPOrder, NPProduct?) -> Void,
          onEvent: @escaping (String, [String: String]) -> Void, lastRole: @escaping () -> NPRole?,
          currentUser: @escaping () -> NPUser?, guestPayEnabled: @escaping () -> Bool,
          onGuestPayBlocked: @escaping (UIViewController?) -> Void) {
         self.api = api
+        self.ops = ops
         self.retryBook = NPPurchaseRetryBook(store: store)
         self.currentUser = currentUser
         self.guestPayEnabled = guestPayEnabled
@@ -130,8 +132,11 @@ public final class NPPay {
     private func buy(_ request: NPPurchaseRequest) async throws -> NPOrder {
         let session = api.client.token
         let ticket: NPOrderTicket
+        var orderRequest = request
+        let owner = playerId() ?? ""
+        if !ops.allowsCheckout(playerId: owner) { orderRequest.opsContext = nil }
         do {
-            ticket = try await api.createOrder(payChannel: NPPayChannel.apple, request)
+            ticket = try await api.createOrder(payChannel: NPPayChannel.apple, orderRequest, expectedToken: session)
             try checkSession(session)
         } catch let error as NPError {
             try checkSession(session)
@@ -146,6 +151,10 @@ public final class NPPay {
             guard let token = UUID(uuidString: ticket.appAccountToken), !ticket.orderId.isEmpty,
                   ticket.productCode == request.productCode else {
                 throw NPError(NPErrorCode.badResponse, "Missing App Store order binding")
+            }
+            // 商品和订单均已核实。仅记录真实调用，不在恢复、验单或补单路径推断发起。
+            if NPOps.checkoutContext(orderRequest.opsContext) != nil {
+                ops.checkoutStarted(playerId: owner, orderId: ticket.orderId)
             }
             let result = try await product.purchase(options: [.appAccountToken(token)])
             try checkSession(session)

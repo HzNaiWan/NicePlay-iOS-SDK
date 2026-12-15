@@ -19,7 +19,7 @@ from binary import (ROOT, UNITY, VERSION, OUTPUT, XC, SDK, PODSPEC, require, tex
 
 MAVEN = ROOT / "niceplay-android/build/4.0/repository/com/niceplay"
 ARCHIVE = f"com.niceplay.sdk-{VERSION}.tgz"
-CORE = ("NicePlaySDK.cs", "NicePlayModels.cs", "Internal/NicePlayJson.cs", "Internal/NicePlayBridge.cs")
+CORE = ("NicePlaySDK.cs", "NicePlayModels.cs", "NicePlayOps.cs", "Internal/NicePlayJson.cs", "Internal/NicePlayBridge.cs")
 GLUE = ("Runtime/Internal/NativeAdapters.cs", "Runtime/NicePlaySettings.cs",
         "Runtime/NicePlay.Runtime.asmdef", "Editor/NicePlay.Editor.asmdef",
         "Editor/NicePlaySettingsEditor.cs", "Editor/NicePlayAndroidPostProcess.cs",

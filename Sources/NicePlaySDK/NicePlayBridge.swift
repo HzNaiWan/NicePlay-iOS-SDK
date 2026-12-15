@@ -60,6 +60,7 @@ public enum NicePlayBridge {
         case "analytics.adid": return string(["value": NicePlay.analytics.adid ?? ""])
         case "analytics.lastDeepLink": return string(["url": NicePlay.analytics.lastDeepLink ?? ""])
         case "currentUser": return NicePlay.currentUser.map { string(userJSON($0)) } ?? "{}"
+        case "ops.status": return string(["status": NicePlay.ops.status])
         case "guestId": return string(["value": NicePlay.guestId])
         case "initConfig": return string(configJSON(NicePlay.initConfig))
         case "ads.isRewardedReady": return string(["value": NicePlay.ads?.isRewardedReady ?? false])
@@ -80,9 +81,14 @@ public enum NicePlayBridge {
     public static func invoke(requestId id: Int32, method: String, argsJson: String?) {
         let args = parse(argsJson)
         let reply = onResult
+        let opsCall = method.hasPrefix("ops.")
+        let owner = opsCall ? NicePlay.currentUser?.token : nil
         Task { @MainActor in
             do {
                 guard active, NicePlay.pay != nil else { throw NPError(NPErrorCode.notInitialized, "Call init with valid options first, restart to switch games") }
+                if opsCall && owner != NicePlay.currentUser?.token {
+                    throw NPError(NPErrorCode.notLoggedIn, "Session changed")
+                }
                 let result = try await dispatch(method, args)
                 guard active else { throw NPError(NPErrorCode.notInitialized, "Initialization changed") }
                 reply?(id, 0, string(result))
@@ -148,7 +154,8 @@ public enum NicePlayBridge {
             func optional(_ key: String) -> String? { (args[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
             let serverId = (args["serverId"] as? NSNumber)?.intValue ?? 0
             let request = NPPurchaseRequest(productCode: try required("productCode"), serverId: serverId > 0 ? serverId : nil, roleId: optional("roleId"),
-                                            roleName: optional("roleName"), cpOrderId: optional("cpOrderId"), extra: optional("extra"))
+                                            roleName: optional("roleName"), cpOrderId: optional("cpOrderId"), extra: optional("extra"),
+                                            opsContext: (args["opsContext"] as? [String: Any])?.compactMapValues { $0 as? String })
             return orderJSON(try await NicePlay.pay.purchase(request))
         case "pay.purchaseWithMyCard": throw NPError(NPErrorCode.store, "MyCard is not available on iOS")
         case "pay.recoverPurchases": return ["items": try await NicePlay.pay.recoverPurchases().map(orderJSON)]
@@ -198,6 +205,25 @@ public enum NicePlayBridge {
             NicePlay.analytics.setConsent(firebase: granted(args["firebase"]), adjust: granted(args["adjust"]),
                                           diagnostics: granted(args["diagnostics"]))
             return [:]
+        case "ops.setConsent":
+            guard let value = NPAdjustPolicy.boolean(args["granted"]) else {
+                throw NPError(NPErrorCode.badRequest, "ops.setConsent: expected granted")
+            }
+            return ["accepted": NicePlay.ops.setConsent(value)]
+        case "ops.setPlayable":
+            guard let value = NPAdjustPolicy.boolean(args["playable"]) else {
+                throw NPError(NPErrorCode.badRequest, "ops.setPlayable: expected playable")
+            }
+            NicePlay.ops.setPlayable(value)
+            return [:]
+        case "ops.report":
+            guard let params = args["params"] as? [String: Any] else {
+                throw NPError(NPErrorCode.badRequest, "ops.report: expected params")
+            }
+            let board = (args["boardId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let status = await NicePlay.ops.report(try required("eventName"), params: params,
+                                                   boardId: board, eventId: try required("eventId"))
+            return ["status": status]
         case "analytics.trackEvent":
             let params = (args["params"] as? [String: Any])?.mapValues { text($0) }
             NicePlay.analytics.trackEvent(try required("eventToken"), params: params)

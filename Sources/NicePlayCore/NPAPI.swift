@@ -81,8 +81,8 @@ public final class NPAPI: @unchecked Sendable {
 
     public func products() async throws -> [NPProduct] { (try await client.call("GET", "/pay/products") as? [JSON] ?? []).map { NPProduct(json: $0) } }
 
-    public func createOrder(payChannel: String, _ request: NPPurchaseRequest) async throws -> NPOrderTicket {
-        NPOrderTicket(json: try object(await client.call("POST", "/pay/order/create", body: request.toJSON(payChannel: payChannel), requireLogin: true)))
+    public func createOrder(payChannel: String, _ request: NPPurchaseRequest, expectedToken: String? = nil) async throws -> NPOrderTicket {
+        NPOrderTicket(json: try object(await client.call("POST", "/pay/order/create", body: request.toJSON(payChannel: payChannel), requireLogin: true, expectedToken: expectedToken)))
     }
 
     /// 提交 App Store 的交易 ID（StoreKit 2 的 `Transaction.id`）。补单、恢复购买时 `orderId` 传 nil。
