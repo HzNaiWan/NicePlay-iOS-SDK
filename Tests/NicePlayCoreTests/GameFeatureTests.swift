@@ -6,6 +6,56 @@ final class GameFeatureTests: XCTestCase {
     private let code = String(repeating: "q", count: 43)
     private let pollToken = String(repeating: "p", count: 43)
 
+    func testSupportPagesAndEmailAreSeparateFromSharingAndEmbeddedNavigation() {
+        for link in ["https://help.example.org",
+                "https://help.example.org/faq#account",
+                "https://help.example.org/?lang=zh-CN&from=game#/support",
+                "https://help.example.org/%E5%B8%AE%E5%8A%A9",
+                "HTTPS://help.example.org#faq"] {
+            XCTAssertNotNil(NPFeatureRules.supportURL(link), link)
+        }
+        for link in ["http://help.example.org",
+                "https://help.example.org:443/",
+                "https://127.0.0.1/help",
+                "https://user@help.example.org/",
+                "https://help.example.org/../admin",
+                "https://help.example.org/%252e",
+                "https://help.example.org/?ticket=secret",
+                "https://help.example.org/?t%6fken=x",
+                "https://help.example.org/?redirect=https%3A%2F%2Fexample.org",
+                "https://help.example.org/#ticket=x",
+                "https://help.example.org/#//else.example.org",
+                "https://help.example.org/?lang=%0d%0a",
+                "https://help.example.org/#/../faq",
+                "https://help.example.org/#a#b",
+                "https://help.example.org/?userid=123",
+                "https://help.example.org/customers/123456789012345",
+                "https://help.example.org/#/account/123456789012345",
+                "https://help.example.org/%ff",
+                "https://help.example.org/?lang=%",
+                "https://help.example.org/?tag=ok&&lang=zh",
+                "https://help.example.org/?src=123456789012345",
+                "https://help.example.org/foo[bar]",
+                "mailto:support@example.org"] {
+            XCTAssertNil(NPFeatureRules.supportURL(link), link)
+        }
+        for address in ["bad address@help.example.org",
+                "a@example.org?body=bad",
+                "a@example.org%0a",
+                "a@b.c@d.org",
+                "a..b@example.org",
+                "a@example.org,b@example.org",
+                "a@localhost"] {
+            XCTAssertNil(NPFeatureRules.supportEmailURL(address), address)
+        }
+        XCTAssertEqual(NPFeatureRules.supportEmailURL("cs+one@help.example.org")?.absoluteString, "mailto:cs+one@help.example.org")
+        let link = "https://help.example.org/#/support"
+        XCTAssertNil(NPFeatureRules.shareURL(link))
+        let settings = NPPrivacyConfig(json: ["embeddedWebEnabled": true, "supportUrl": link, "webAllowedHosts": ["help.example.org"]])
+        XCTAssertNil(NPFeatureRules.webURL(.support, config: settings))
+        XCTAssertEqual(NPFeatureRules.supportURL(link)?.absoluteString, link)
+    }
+
     func testOptionalFeaturesRequireExplicitBooleanAndUnitIDs() throws {
         for privacy in [NPPrivacyConfig(json: nil), NPPrivacyConfig(json: [
             "floatingEnabled": 1, "embeddedWebEnabled": "true", "shareEnabled": 1, "qrLoginEnabled": "yes"

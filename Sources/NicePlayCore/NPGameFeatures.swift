@@ -7,13 +7,61 @@ public enum NPShareStatus: String { case shared = "SHARED", cancelled = "CANCELL
 public enum NPFeatureRules {
     public static func webURL(_ page: NPWebPage, config: NPPrivacyConfig) -> URL? {
         let address = page == .activity ? config.activityUrl : config.supportUrl
-        guard config.embeddedWebEnabled, !address.contains("?") else { return nil }
+        guard config.embeddedWebEnabled, !address.contains("?"),
+              page != .support || supportURL(address) != nil else { return nil }
         return NPAdjustPolicy.checkedHTTPS(address, hosts: Set(config.webAllowedHosts))
     }
 
     public static func allowsNavigation(_ url: URL, origin: URL) -> Bool {
         guard let host = origin.host?.lowercased(), origin.scheme == "https", origin.port == nil else { return false }
         return NPAdjustPolicy.checkedHTTPS(url.absoluteString, hosts: [host]) != nil
+    }
+
+    private static func hasPrivateID(_ value: String) -> Bool {
+        value.split(separator: "/").contains {
+            String($0).range(of: #"\A(?:[0-9]{15,}|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\z"#, options: .regularExpression) != nil
+        }
+    }
+
+    // External support may target a public help section. Keep the embedded
+    // webview and generic sharing policies independent.
+    public static func supportURL(_ text: String) -> URL? {
+        guard text.utf8.count <= 500,
+              text.range(of: #"\A[A-Za-z0-9_./~+%?&=#:-]+\z"#, options: .regularExpression) != nil else { return nil }
+        let pieces = text.components(separatedBy: "#")
+        guard pieces.count <= 2,
+              let base = NPAdjustPolicy.checkedHTTPS(pieces[0]),
+              var url = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let route = url.percentEncodedPath.removingPercentEncoding, !hasPrivateID(route), !route.contains("\u{fffd}") else { return nil }
+        if let query = url.percentEncodedQuery {
+            guard let decoded = query.removingPercentEncoding, !decoded.contains("\u{fffd}"),
+                  decoded.range(of: #"(?i)token|auth|ticket|password|secret|session|cookie|appkey|credential"#,
+                                options: .regularExpression) == nil else { return nil }
+            for field in query.components(separatedBy: "&") {
+                let key = String(field.prefix(while: { $0 != "=" }))
+                guard let value = String(field.dropFirst(key.count + 1)).removingPercentEncoding, !hasPrivateID(value) else { return nil }
+                guard key.range(of: #"\A[A-Za-z0-9_.-]{1,64}\z"#, options: .regularExpression) != nil else { return nil }
+            }
+        }
+        if pieces.count == 2 {
+            let section = pieces[1]
+            guard section.range(of: #"\A[A-Za-z0-9_./~+-]{1,128}\z"#, options: .regularExpression) != nil,
+                  !hasPrivateID(section),
+                  !section.contains("//"), !section.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+                return nil
+            }
+            url.fragment = section
+        }
+        return url.url
+    }
+
+    public static func supportEmailURL(_ address: String) -> URL? {
+        let parts = address.components(separatedBy: "@")
+        guard address.utf8.count <= 128, address.utf8.allSatisfy({ (33...126).contains($0) }),
+              parts.count == 2, parts[0].utf8.count <= 64,
+              parts[0].range(of: #"\A[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*\z"#, options: .regularExpression) != nil,
+              NPAdjustPolicy.validHost(parts[1]) else { return nil }
+        return URL(string: "mailto:" + address)
     }
 
     public static func shareURL(_ text: String) -> URL? {

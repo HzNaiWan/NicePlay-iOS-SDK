@@ -181,13 +181,34 @@ public final class NPPrivacy {
     @discardableResult
     public func openTerms() -> Bool { open(config.termsUrl) }
 
-    /// 打开客服页面；没配页面但配了客服邮箱时打开邮件应用。
+    /// 返回值表示已发起打开请求。若系统异步拒绝打开页面，尝试客服邮箱。
     @discardableResult
     public func openSupport() -> Bool {
-        if config.embeddedWebEnabled { return NicePlay.features.openWeb(.support) }
-        if !config.supportUrl.isEmpty { return NPFeatureRules.shareURL(config.supportUrl) != nil && open(config.supportUrl) }
-        if !config.supportEmail.isEmpty { return open("mailto:" + config.supportEmail) }
-        return false
+        let settings = config
+        let email = NPFeatureRules.supportEmailURL(settings.supportEmail)
+        if !settings.supportUrl.isEmpty {
+            if settings.embeddedWebEnabled {
+                if NicePlay.features.openWeb(.support) { return true }
+            } else if let url = NPFeatureRules.supportURL(settings.supportUrl) {
+                UIApplication.shared.open(url, options: [:]) { opened in
+                    if !opened { Self.openSupportMail(email) }
+                }
+                return true
+            }
+        }
+        return Self.openSupportMail(email)
+    }
+
+    @discardableResult
+    private static func openSupportMail(_ url: URL?) -> Bool {
+        guard let url else {
+            NPToast.show(NPStrings.get("support_unavailable"))
+            return false
+        }
+        UIApplication.shared.open(url, options: [:]) { opened in
+            if !opened { NPToast.show(NPStrings.get("support_unavailable")) }
+        }
+        return true
     }
 
     private func open(_ address: String) -> Bool {
