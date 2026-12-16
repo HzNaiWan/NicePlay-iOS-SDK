@@ -1,10 +1,19 @@
 #requires -Version 7.2
+param([string]$PackagePath)
 # Offline SDK/adapter compilation with minimal stand-ins for UnityEngine.
 # This does not validate the engine, Editor integration, IL2CPP or player builds.
 if (-not (Test-Path (Join-Path $PSHOME 'ref'))) { throw 'PowerShell with Roslyn reference assemblies required.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 
 $ErrorActionPreference='Stop'
+$package = if ($PackagePath) { (Resolve-Path -LiteralPath $PackagePath).Path } else { Join-Path $root 'niceplay-unity' }
+if ($PackagePath) {
+    $privacy = Join-Path $package 'Native~/PrivacyInfo.xcprivacy'
+    $expected = Join-Path $root 'niceplay-ios/Sources/NicePlaySDK/PrivacyInfo.xcprivacy'
+    if ((Get-Content -Raw -LiteralPath $privacy).Replace("`r`n","`n") -cne (Get-Content -Raw -LiteralPath $expected).Replace("`r`n","`n")) {
+        throw 'UPM privacy manifest differs from the NicePlay SDK manifest.'
+    }
+}
 Add-Type -Path (Join-Path $PSHOME 'Microsoft.CodeAnalysis.dll')
 Add-Type -Path (Join-Path $PSHOME 'Microsoft.CodeAnalysis.CSharp.dll')
 $base = [Microsoft.CodeAnalysis.MetadataReference[]]@(Get-ChildItem -Path "$PSHOME/ref" -Filter '*.dll' | ForEach-Object { [Microsoft.CodeAnalysis.MetadataReference]::CreateFromFile($_.FullName) })
@@ -76,16 +85,18 @@ namespace Scripting {public class PreserveAttribute:Attribute{}}
 namespace AOT {public class MonoPInvokeCallbackAttribute:Attribute {public MonoPInvokeCallbackAttribute(Type t){}}}
 '@
 $unity = Build-NicePlayCheck "UnityEngine" @($stubs) $base
-$files = @("NicePlaySDK.cs","NicePlayModels.cs","NicePlayOps.cs","Internal/NicePlayBridge.cs","Internal/NicePlayJson.cs") | ForEach-Object { Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/$_") -Raw }
+$files = @("NicePlaySDK.cs","NicePlayModels.cs","NicePlayOps.cs","Internal/NicePlayBridge.cs","Internal/NicePlayJson.cs") | ForEach-Object { Get-Content -LiteralPath (Join-Path $package "Runtime/$_") -Raw }
 $files += '[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("NicePlay.Runtime")]'
 $core=Build-NicePlayCheck "NicePlay.Core" $files ($base+@($unity))
 foreach ($platform in @("UNITY_EDITOR","UNITY_ANDROID","UNITY_IOS")){
   Write-Host "Compiling $platform"
-  $hostfiles=@("NicePlaySettings.cs","Internal/NativeAdapters.cs") | ForEach-Object { "#define $platform" + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/$_") -Raw) }
+  $hostfiles=@("NicePlaySettings.cs","Internal/NativeAdapters.cs") | ForEach-Object { "#define $platform" + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $package "Runtime/$_") -Raw) }
   $hostref=Build-NicePlayCheck "NicePlay.Runtime" $hostfiles ($base+@($unity,$core))
   # The 0.3.x compatibility UPM compiles all Runtime files in one source assembly.
   $sourceRef=Build-NicePlayCheck "NicePlay.SourceRuntime.$platform" ($files+$hostfiles) ($base+@($unity))
-  $demo = "#define $platform" + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Samples~/Demo/NicePlayDemo.cs") -Raw)
+  $demo = "#define $platform" + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $package "Samples~/Demo/NicePlayDemo.cs") -Raw)
+  $opsSample = Get-Content -Raw -LiteralPath (Join-Path $root 'docs/5.0/examples/OpsExample.cs')
+  $opsRef = Build-NicePlayCheck "NicePlay.OpsExample.$platform" @($opsSample) ($base+@($unity,$sourceRef))
   $sampleRef = Build-NicePlayCheck "NicePlay.Demo.$platform" @($demo) ($base+@($unity,$sourceRef))
 }
 
@@ -270,7 +281,7 @@ public class Check : IBridge {
 '@
 foreach ($platform in @("UNITY_EDITOR","UNITY_ANDROID","UNITY_IOS")) {
   $define = "#define $platform" + [Environment]::NewLine
-  $settings = $define + (Get-Content -LiteralPath (Join-Path $root "niceplay-unity/Runtime/NicePlaySettings.cs") -Raw)
+  $settings = $define + (Get-Content -LiteralPath (Join-Path $package "Runtime/NicePlaySettings.cs") -Raw)
   $checked = Build-NicePlayCheck "NicePlay.Check.$platform" ($files + @($stubs, $settings, ($define + $runtimeChecks))) $base
 }
 
@@ -366,7 +377,7 @@ namespace NicePlay {
     }
 }
 '@
-$androidHook = '#define UNITY_ANDROID' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root 'niceplay-unity/Editor/NicePlayAndroidPostProcess.cs') -Raw)
+$androidHook = '#define UNITY_ANDROID' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $package 'Editor/NicePlayAndroidPostProcess.cs') -Raw)
 $checked = Build-NicePlayCheck 'NicePlay.Check.ExportAndroid' @($androidHook, $androidExportCheck) $base
 Write-Host 'Optional AdMob and TikTok launcher export ok'
 
@@ -400,11 +411,22 @@ namespace UnityEditor {
             public string GetUnityFrameworkTargetGuid() => "framework";
             public void ReadFromFile(string path) {}
             public void WriteToFile(string path) {}
-            public string FindFileGuidByProjectPath(string path) => null;
+            public static readonly System.Collections.Generic.HashSet<string> files = new System.Collections.Generic.HashSet<string>();
+            public static bool accelerates, swift;
+            public string FindFileGuidByProjectPath(string path) => files.Contains(path) ? path : null;
+            public void AddFrameworkToProject(string target, string name, bool weak) {
+                if (target != "framework" || name != "Accelerate.framework" || weak) throw new Exception("Invalid framework");
+                accelerates = true;
+            }
             public string AddFile(string a, string b, PBXSourceTree tree) => a;
-            public void AddFileToBuild(string target, string guid) {}
+            public void AddFileToBuild(string target, string guid) {
+                string expected = guid.EndsWith(".bundle", StringComparison.Ordinal) ? "app" : "framework";
+                if (target != expected || !files.Add(guid)) throw new Exception("Wrong or duplicate target for " + guid);
+            }
             public void UpdateBuildProperty(string target, string key, string[] add, string[] remove) {}
-            public void SetBuildProperty(string target, string key, string value) {}
+            public void SetBuildProperty(string target, string key, string value) {
+                if (target == "framework" && key == "SWIFT_VERSION" && value == "5.0") swift = true;
+            }
         }
         public class ProjectCapabilityManager {
             public ProjectCapabilityManager(string path, string file, string name, string guid) {}
@@ -413,9 +435,16 @@ namespace UnityEditor {
         }
         public class PlistDocument {
             public static PlistElementDict original, written;
-            public PlistElementDict root;
+            public PlistElementDict root = new PlistElementDict();
             public void ReadFromFile(string path) { root = original; }
-            public void WriteToFile(string path) { written = root; }
+            public void WriteToFile(string path) {
+                if (path.EndsWith("NicePlaySDKPrivacy.bundle/Info.plist".Replace('/', Path.DirectorySeparatorChar))) {
+                    if (!Equals(root.values["CFBundlePackageType"], "BNDL") ||
+                        !Equals(root.values["CFBundleIdentifier"], "com.niceplay.sdk.privacy"))
+                        throw new Exception("Invalid NicePlay privacy bundle metadata");
+                    File.WriteAllText(path, "BNDL");
+                } else written = root;
+            }
         }
         public class PlistElementDict {
             public readonly System.Collections.Generic.Dictionary<string,object> values = new System.Collections.Generic.Dictionary<string,object>();
@@ -450,12 +479,26 @@ namespace NicePlay {
             string folder = Path.Combine(Path.GetTempPath(), "np-export-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             try {
-                UnityEditor.PackageManager.PackageInfo.package.resolvedPath = folder;
+                const string privacyName = "PrivacyInfo.xcprivacy";
+                const string privacyBundle = "Libraries/NicePlay/NicePlaySDKPrivacy.bundle";
+                var pkg = @"__UPM_ROOT__";
+                if (pkg.Length == 0) {
+                    pkg = folder;
+                    Directory.CreateDirectory(Path.Combine(pkg, "Native~"));
+                    File.WriteAllText(Path.Combine(pkg, "Native~", privacyName), "fixture");
+                }
+                UnityEditor.PackageManager.PackageInfo.package.resolvedPath = pkg;
+                var metadata = File.ReadAllText(Path.Combine(pkg, "Native~", privacyName));
+                File.WriteAllText(Path.Combine(folder, privacyName), "host");
+                var other = Directory.CreateDirectory(Path.Combine(folder, "OtherSDK.bundle"));
+                File.WriteAllText(Path.Combine(other.FullName, privacyName), "other");
                 foreach (var slice in new[] { "device", "simulator" }) {
                     bool device = slice == "device";
                     PlayerSettings.iOS.sdkVersion = device ? iOSSdkVersion.DeviceSDK : iOSSdkVersion.SimulatorSDK;
+#if !NICEPLAY_SOURCE_DISTRIBUTION
                     var source = Directory.CreateDirectory(Path.Combine(folder, "Native~", slice));
                     File.WriteAllText(Path.Combine(source.FullName, "libNicePlaySDK.a"), slice);
+#endif
                     NicePlaySettingsEditor.settings.trackingUsageDescription = device ? "  " : "  purpose  ";
                     var plist = PlistDocument.original = new PlistElementDict();
                     PlistDocument.written = null;
@@ -463,15 +506,35 @@ namespace NicePlay {
                         plist.SetString("NSUserTrackingUsageDescription", "existing");
                         foreach (var key in keys) plist.SetBoolean(key, true);
                     }
+                    PBXProject.swift = PBXProject.accelerates = false;
                     NicePlayIOSPostProcess.OnPostProcessBuild(BuildTarget.iOS, folder);
+                    NicePlayIOSPostProcess.OnPostProcessBuild(BuildTarget.iOS, folder);
+                    var bundle = Path.Combine(folder, privacyBundle);
+                    if (!PBXProject.files.Contains(privacyBundle) || !PBXProject.swift ||
+                        File.ReadAllText(Path.Combine(bundle, privacyName)) != metadata ||
+                        File.ReadAllText(Path.Combine(bundle, "Info.plist")) != "BNDL" ||
+                        File.ReadAllText(Path.Combine(folder, privacyName)) != "host" ||
+                        File.ReadAllText(Path.Combine(other.FullName, privacyName)) != "other")
+                        throw new Exception("Incorrect privacy bundle or overwritten host resources");
                     var result = PlistDocument.written.values;
                     foreach (var key in keys)
                         if (!Equals(result[key], false)) throw new Exception("Unsafe export default for " + key);
                     if (!Equals(result["GADDelayAppMeasurementInit"], true) ||
                         !Equals(result["NSUserTrackingUsageDescription"], device ? "existing" : "purpose"))
                         throw new Exception("Unexpected ad or tracking setup");
-                    if (File.ReadAllText(Path.Combine(folder, "Libraries", "NicePlay", "libNicePlaySDK.a")) != slice)
+#if NICEPLAY_SOURCE_DISTRIBUTION
+                    var sources = Directory.GetFiles(Path.Combine(pkg, "Plugins/iOS/NicePlay"), "*.swift");
+                    if (sources.Length < 5 || !PBXProject.accelerates || PBXProject.files.Count != sources.Length + 1)
+                        throw new Exception("Incorrect Swift source targets");
+                    foreach (var file in sources) {
+                        var relative = "Libraries/NicePlay/" + Path.GetFileName(file);
+                        if (!PBXProject.files.Contains(relative) || File.ReadAllText(file) != File.ReadAllText(Path.Combine(folder, relative)))
+                            throw new Exception("Missing Swift file " + relative);
+                    }
+#else
+                    if (PBXProject.files.Count != 3 || File.ReadAllText(Path.Combine(folder, "Libraries", "NicePlay", "libNicePlaySDK.a")) != slice)
                         throw new Exception("Wrong archive for " + slice);
+#endif
                 }
             }
             finally { Directory.Delete(folder, true); }
@@ -479,5 +542,12 @@ namespace NicePlay {
     }
 }
 '@
-$iosHook = '#define UNITY_IOS' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $root 'niceplay-unity/Editor/NicePlayIOSPostProcess.cs') -Raw)
+$iosHook = '#define UNITY_IOS' + [Environment]::NewLine + (Get-Content -LiteralPath (Join-Path $package 'Editor/NicePlayIOSPostProcess.cs') -Raw)
+$inputRoot = ''
+if ($PackagePath) {
+    if ($iosHook -notmatch '(?m)^#define NICEPLAY_SOURCE_DISTRIBUTION\s*$') { throw 'Expected extracted Swift source UPM.' }
+    $iosExportCheck = '#define NICEPLAY_SOURCE_DISTRIBUTION' + [Environment]::NewLine + $iosExportCheck
+    $inputRoot = $package.Replace('"', '""')
+}
+$iosExportCheck = $iosExportCheck.Replace('__UPM_ROOT__', $inputRoot)
 $checked = Build-NicePlayCheck 'NicePlay.Check.ExportIOS' @($iosHook, $iosExportCheck) $base
