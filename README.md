@@ -6,6 +6,23 @@
 
 游戏登录并独立取得授权后调用 `NicePlay.ops.setConsent(true)`。返回 true 表示已记录选择。以 `NicePlay.ops.status` 判断是否已取得规则。pending 时异步等候，ready 后再用 `await NicePlay.ops.report(...)` 记录本次会话的真实动作，disabled 时停止。不要阻塞游戏启动。可玩状态变化时调用 `NicePlay.ops.setPlayable(...)`。撤回时调用 `NicePlay.ops.setConsent(false)`。queued 仅表示已在本地排队。
 
+棋盘加载完成且玩家能操作时记一次 `board_enter`，前台恢复后真正重进才生成新 `visitId`，关闭普通弹窗不计。只统计已解锁且能放置物品的空格。商品与价格同时可见才记 `offer_view`，同次展示滚动回来不重记。每件商品每次独立展示使用不同 `viewId`。示例的 `visit-` 和 `offer-` 前缀各占 6 位，原始编号最多 122 位。
+
+普通退出登录和切号时，未上传的记录按原账号隔离。原玩家在同一游戏、环境、授权轮次重新取得票据后，SDK 才会重试仍获准且未超过 72 小时的记录。撤回或注销会清理队列。自定义事件在配置更新后仍须符合发生时与当前的规则。不要补报授权前或规则未就绪时的动作。
+
+仅当 `order_closed` 已启用且选择客户端上报时才使用下例。未交付订单真正到期后报一次，材料已齐时显式传空的 `missingItems`，有缺口时按物品、等级与数量填写。由游戏服结算时，客户端不再重复上报。每次独立动作用不同的 `eventId`。
+
+```swift
+// 在主线程的异步订单失效回调中调用，使用本次动作及实际订单的编号。
+if NicePlay.ops.status == "ready" {
+    let status = await NicePlay.ops.report("order_closed", params: [
+        "orderInstanceId": orderInstanceId, "reason": "expire",
+        "missingItems": [[String: Any]]()
+    ], boardId: "main", eventId: eventId)
+    // queued 仅表示本机已入队。
+}
+```
+
 适用于 iOS 15 及以上，使用 Swift 5 语言模式。源码包包含协议核心 NicePlayCore、游戏接入模块 NicePlaySDK 和示例应用。
 
 ## 首次安装

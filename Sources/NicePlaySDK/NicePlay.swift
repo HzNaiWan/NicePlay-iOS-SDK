@@ -404,7 +404,9 @@ public enum NicePlay {
     @discardableResult
     public static func deleteAccount() async throws -> NPDeleteResult {
         try checkInit()
+        let owner = session.currentUser?.userId
         let result = try await session.deleteAccount()
+        if let owner { ops.accountDeleted(playerId: owner) }
         afterLogout()
         return result
     }

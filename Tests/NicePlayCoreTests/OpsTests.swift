@@ -326,21 +326,49 @@ final class OpsTests: XCTestCase {
         XCTAssertEqual(f.uploads.requests.count, 3)
     }
 
-    @MainActor func testSwitchRevokeAndChangedRulesNeverForwardOldRows() async {
-        for scenario in ["session", "revoke", "epoch", "environment", "privacy", "disabled"] {
+    @MainActor func testPendingQueueReturnsOnlyToTheVerifiedOriginalPlayer() async throws {
+        for scenario in ["logout", "switch", "delete", "epoch", "environment", "revoke", "expired"] {
+            let f = Fixture()
+            await f.authorize()
+            let when = f.clock.time
+            let result = await f.report("short-visit")
+            XCTAssertEqual(result, "queued")
+            if scenario == "logout" { f.ops.session(playerId: nil, token: nil) }
+            f.client.token = "second"
+            f.ticket(player: "202")
+            f.ops.session(playerId: "202", token: "second")
+            XCTAssertTrue(f.ops.setConsent(true))
+            await f.ops.process(force: true)
+            XCTAssertEqual(f.ops.status, "ready")
+            XCTAssertTrue(f.uploads.requests.isEmpty)
+            if scenario == "delete" { f.ops.accountDeleted(playerId: "101") }
+            f.client.token = "return-token"
+            f.clock.advance(seconds: scenario == "expired" ? 72 * 3600 + 1 : 1)
+            f.ticket(epoch: scenario == "epoch" ? 34 : 33, env: scenario == "environment" ? "PRODUCTION" : "SANDBOX")
+            let returned = f.make()
+            returned.session(playerId: "101", token: f.client.token)
+            XCTAssertEqual(returned.status, scenario == "delete" ? "disabled" : "pending")
+            if scenario == "revoke" {
+                f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+                XCTAssertTrue(returned.setConsent(false))
+            }
+            await returned.process(force: true)
+            if ["logout", "switch"].contains(scenario) {
+                let item = try XCTUnwrap(events(try XCTUnwrap(f.uploads.requests.first)).first)
+                XCTAssertEqual(item.str("eventId"), "short-visit")
+                XCTAssertEqual(item["eventTime"] as? Int64, when)
+            } else { XCTAssertTrue(f.uploads.requests.isEmpty, scenario) }
+        }
+    }
+
+    @MainActor func testRevokeAndChangedRulesNeverForwardOldRows() async {
+        for scenario in ["revoke", "epoch", "environment", "privacy", "disabled"] {
             let f = Fixture()
             await f.authorize()
             _ = await f.report("from-a")
             f.clock.advance(seconds: 115)
             f.ticket()
             switch scenario {
-            case "session":
-                f.client.token = "second"
-                f.ops.session(playerId: "202", token: "second")
-                let status = await f.report("second")
-                XCTAssertEqual(status, "disabled")
-                f.client.token = "third"
-                f.ops.session(playerId: "101", token: "third")
             case "revoke":
                 f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
                 XCTAssertTrue(f.ops.setConsent(false))
@@ -399,7 +427,7 @@ final class OpsTests: XCTestCase {
         XCTAssertEqual(f.uploads.requests.count, 2)
     }
 
-    @MainActor func testCompatibleBuiltInQueueSurvivesVersionChangeWithoutReplayingCustomSchema() async throws {
+    @MainActor func testPermittedCustomEventsSurviveVersionChangeForServerValidation() async throws {
         let f = Fixture()
         await f.authorize()
         _ = await f.report("builtin")
@@ -408,8 +436,8 @@ final class OpsTests: XCTestCase {
         f.ticket(version: 8)
         await f.ops.process(force: true)
         let post = try XCTUnwrap(f.uploads.requests.first)
-        XCTAssertEqual(events(post).map { $0.str("eventId") }, ["builtin"])
-        XCTAssertEqual(f.ops.droppedOnConfigChange, 1)
+        XCTAssertEqual(events(post).map { $0.str("eventId") }, ["builtin", "custom-old"])
+        XCTAssertEqual(f.ops.droppedOnConfigChange, 0)
     }
 
     @MainActor func testAppendsDuringUploadSurviveReceiptCommit() async throws {
@@ -513,6 +541,65 @@ final class OpsTests: XCTestCase {
         XCTAssertTrue(NPOpsSchema.valid("custom_level", params:["ok":true, "level":1, "state":"open"], board:nil))
         XCTAssertFalse(NPOpsSchema.valid("custom_level", params:["value":"arbitrary free text"], board:nil))
         XCTAssertFalse(NPOpsSchema.valid("custom_level", params:["level":Int64(Int32.max)+1], board:nil))
+    }
+
+    func testGameplayConditionsBeforePersistence() {
+        func valid(_ name: String, _ row: JSON) -> Bool {
+            NPOpsSchema.valid(name, params: row, board: name == "offer_view" ? nil : "main")
+        }
+        var closed: JSON = ["orderInstanceId":"o","reason":"expire"]
+        XCTAssertFalse(valid("order_closed", closed))
+        closed["missingItems"] = [JSON]()
+        XCTAssertTrue(valid("order_closed", closed))
+        closed["reason"] = "bad"
+        XCTAssertFalse(valid("order_closed", closed))
+        var block: JSON = ["blockId":"b","generatorId":"g","reason":"energy_low","energy":1,"freeSlots":0]
+        XCTAssertFalse(valid("produce_blocked", block))
+        block["missingEnergy"] = 1
+        XCTAssertTrue(valid("produce_blocked", block))
+        block["cooldownLeftS"] = 1
+        XCTAssertFalse(valid("produce_blocked", block))
+        block["reason"] = "cooldown"
+        block["missingEnergy"] = nil
+        XCTAssertTrue(valid("produce_blocked", block))
+        block["cooldownLeftS"] = 0
+        XCTAssertFalse(valid("produce_blocked", block))
+        var energy: JSON = ["flowId":"f","reason":"produce","delta":-1,"balanceBefore":2,"balanceAfter":1]
+        XCTAssertFalse(valid("energy_change", energy))
+        energy["refId"] = "p"
+        XCTAssertTrue(valid("energy_change", energy))
+        energy["balanceAfter"] = 2
+        XCTAssertFalse(valid("energy_change", energy))
+        energy["delta"] = 0
+        XCTAssertFalse(valid("energy_change", energy))
+        energy["delta"] = Int64.min
+        XCTAssertFalse(valid("energy_change", energy))
+        XCTAssertFalse(valid("board_space_restored", ["fullId":"f","action":"merge","freeSlotsAfter":0]))
+        XCTAssertFalse(valid("order_ready", ["orderInstanceId":"o","readySource":"unknown"]))
+        let item: JSON = ["itemId":"x","level":1,"qty":1]
+        let reward: JSON = ["resourceId":"r","qty":Int64.max]
+        XCTAssertFalse(valid("order_delivered", ["orderInstanceId":"o","spentItems":[item],"rewards":[reward,reward]]))
+        for code in ["_product",".p","-a","a:4",String(repeating:"a",count:128),String(repeating:"_",count:64)] {
+            XCTAssertTrue(valid("offer_view", ["viewId":"v","entryScene":"shop","productId":code]))
+            XCTAssertFalse(valid("offer_view", ["viewId":"v","entryScene":"energy_low","productId":code]))
+        }
+        for code in ["_.:p"," ",String(repeating:"_",count:65),String(repeating:"a",count:129)] {
+            XCTAssertFalse(valid("offer_view", ["viewId":"v","entryScene":"shop","productId":code]))
+        }
+    }
+
+    @MainActor func testDetachedQueueExpirationLeavesUnrelatedFilesAlone() async throws {
+        let f = Fixture()
+        await f.authorize()
+        _ = await f.report("expiring")
+        let url = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: f.root, includingPropertiesForKeys: nil).first)
+        let other = f.root.appendingPathComponent("unrelated.q")
+        try Data().write(to: other)
+        let queue = NPOpsJournal(directory: f.root)
+        queue.pruneExpired(now: Date().addingTimeInterval(73 * 3600))
+        _ = try await queue.batch(UUID(), now: f.clock.time, version: 5, enabled: [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
     }
 
     @MainActor func testOfflineRestartKeepsExact72HourBoundaryAndNewerEventsOnly() async throws {

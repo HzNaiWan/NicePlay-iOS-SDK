@@ -42,6 +42,7 @@ public final class NPOps {
     private var revision: UInt64 = 0
     private var policy = Policy()
     private var ticket: Ticket?
+    private var verified = false
     private var remoteDisabled = false
     private var foreground = false
     private var playable = false
@@ -49,7 +50,7 @@ public final class NPOps {
     private var running = false
     private var pendingWrites = 0
     private var added = 0
-    /// 已停采、上报方变化或自定义事件定义版本变化而跳过的排队事件总数。
+    /// 停采、上报方变化或队列版本不合法而跳过的事件总数。
     public private(set) var droppedOnConfigChange = 0
     private var failures = 0
     private var retryAt: Int64 = 0
@@ -92,8 +93,30 @@ public final class NPOps {
         policy.rules = nil
         policy.day = nil
         ticket = nil
+        verified = false
         flushAt = nil
         added = 0
+    }
+
+    private func identity(_ address: String, player: String) -> String {
+        let scope = [client.config.appId, address, player].joined(separator: "\n")
+        return "np.ops." + NPSigner.sha256Hex(Data(scope.utf8))
+    }
+
+    /// 注销必须移除该玩家的队列和本地选择，即使回调到达时已切回其他会话。
+    public func accountDeleted(playerId: String) {
+        guard !playerId.isEmpty else { return }
+        if owner == playerId { session(playerId: nil, token: nil) }
+        var origin = client.config.baseURL
+        while origin.hasSuffix("/") { origin.removeLast() }
+        for address in Set([client.config.baseURL, origin, origin + "/"]) {
+            let oldKey = identity(address, player: playerId)
+            if let data = store.string(oldKey),
+               let saved = try? JSONDecoder().decode(Policy.self, from: Data(data.utf8)) {
+                journal.remove(saved.file)
+            }
+            store.set(oldKey, nil)
+        }
     }
 
     /// 由 SDK 在会话提交、离线、切号、退出时调用。令牌不进入持久存储。
@@ -104,11 +127,11 @@ public final class NPOps {
         if owner == id && token == next { return }
         remoteDisabled = false
         revision &+= 1
-        if !owner.isEmpty && id != owner {
-            discard()
-            persist()
-            playable = false
-        }
+        // 退出只分离队列。仅原玩家重登并重新核对环境和授权轮次后可续传。
+        if id != owner { playable = false }
+        verified = false
+        flushAt = nil
+        added = 0
         ticket = nil
         failures = 0
         retryAt = 0
@@ -121,22 +144,18 @@ public final class NPOps {
         guard loggedIn else { return }
         var origin = client.config.baseURL
         while origin.hasSuffix("/") { origin.removeLast() }
-        func identity(_ address: String) -> String {
-            let scope = [client.config.appId, address, owner].joined(separator: "\n")
-            return "np.ops." + NPSigner.sha256Hex(Data(scope.utf8))
-        }
         func load(_ name: String) -> Policy? {
             guard let data = store.string(name) else { return nil }
             return try? JSONDecoder().decode(Policy.self, from: Data(data.utf8))
         }
-        key = identity(origin)
+        key = identity(origin, player: owner)
         if let previous = load(key) {
             policy = previous
             if policy.rules != nil { flushAt = 0 }
         }
         // 旧构建按原始地址保存。只接续待撤回，不从带尾斜线的旧记录恢复授权。
         for alias in Set([client.config.baseURL, origin + "/"]) where alias != origin {
-            let oldKey = identity(alias)
+            let oldKey = identity(alias, player: owner)
             guard let old = load(oldKey), old.pending && !old.granted else { continue }
             discard()
             policy = Policy(granted: false, pending: true, decided: true, agreement: agreementVersion())
@@ -190,7 +209,7 @@ public final class NPOps {
         guard loggedIn, policy.granted, privacy(), policy.agreement == agreementVersion(), !remoteDisabled else {
             return "disabled"
         }
-        return policy.pending || policy.rules == nil ? "pending" : "ready"
+        return policy.pending || !verified || policy.rules == nil ? "pending" : "ready"
     }
 
     public func setForeground(_ value: Bool) {
@@ -225,6 +244,10 @@ public final class NPOps {
         text.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}\z"#, options: .regularExpression) != nil
     }
 
+    nonisolated static func productIdentifier(_ text: String) -> Bool {
+        identifier(text) || text.range(of: #"\A[A-Za-z0-9_.-]{1,64}\z"#, options: .regularExpression) != nil
+    }
+
     nonisolated static func validURL(_ text: String) -> Bool {
         guard let parts = URLComponents(string: text), parts.scheme == "https",
               !(parts.host ?? "").isEmpty, parts.user == nil, parts.password == nil,
@@ -246,7 +269,7 @@ public final class NPOps {
     }
 
     public func allowsCheckout(playerId: String) -> Bool {
-        authorized && policy.rules != nil && owner == playerId
+        authorized && verified && policy.rules != nil && owner == playerId
     }
 
     /// 仅用于真正调起商店的订单。恢复购买、补单与验单均不经过该入口。
@@ -264,7 +287,7 @@ public final class NPOps {
     public func reportOfferView(productId: String, viewId: String, entryScene: String, blockId: String? = nil) async -> String {
         var params: [String: String] = ["viewId": viewId, "entryScene": entryScene]
         if let blockId { params["blockId"] = blockId }
-        guard Self.identifier(productId), Self.identifier(viewId), Self.checkoutContext(params) != nil else { return "invalid" }
+        guard Self.productIdentifier(productId), Self.identifier(viewId), Self.checkoutContext(params) != nil else { return "invalid" }
         params["productId"] = productId
         return await report("offer_view", params: params, eventId: "offer-" + viewId)
     }
@@ -278,7 +301,7 @@ public final class NPOps {
     }
 
     private func enqueue(_ name: String, _ params: JSON, _ board: String?, _ id: String, _ time: Int64) async -> String {
-        guard authorized, let scope = policy.rules,
+        guard authorized, verified, let scope = policy.rules,
               name == "checkout_start" || scope.events.contains(name) else { return "disabled" }
         guard Self.identifier(id), board.map(Self.identifier) ?? true,
               name.range(of: #"\A[a-z][a-z0-9_]{1,47}\z"#, options: .regularExpression) != nil,
@@ -299,7 +322,8 @@ public final class NPOps {
         if result == "queued" {
             added += 1
             if flushAt == nil { flushAt = client.serverNow() + 10_000 }
-            if added >= 20 || name == "checkout_start" { schedule(force: true) }
+            if name == "daily_active" || name == "board_enter" || name == "checkout_start" { flushAt = 0 }
+            if added >= 20 || flushAt == 0 { schedule(force: true) }
         }
         return result
     }
@@ -395,7 +419,7 @@ public final class NPOps {
               bearer.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { throw Failure.retry }
         let next = Scope(environment: environment, version: version, epoch: epoch, events: Set(events))
         if policy.rules != next {
-            // 同一玩家、环境和授权轮次下，固定协议事件可以按新配置复核。自定义事件另核版本。
+            // 同一玩家、环境和授权轮次下，服务端按发生时间和当前配置复核自定义事件。
             if policy.rules?.environment != next.environment || policy.rules?.epoch != next.epoch {
                 discard()
             }
@@ -404,6 +428,7 @@ public final class NPOps {
         }
         remoteDisabled = false
         ticket = Ticket(expires: expiry, issued: issued, received: client.serverNow(), target: target, bearer: bearer)
+        verified = true
     }
 
     private func flush(version: UInt64, login: String, now: Int64) async throws {

@@ -24,6 +24,23 @@ final class NPOpsJournal: @unchecked Sendable {
     init(directory: URL, limit: Int = 5 * 1024 * 1024) {
         self.directory = directory
         self.limit = limit
+        pruneExpired(now: Date())
+    }
+
+    /// 未重登的玩家也需要清理过期文件。只核对 SDK 分段的文件名和最后修改时间。
+    func pruneExpired(now: Date) {
+        io.async {
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+            let urls = (try? FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: Array(keys))) ?? []
+            for url in urls where url.pathExtension == "q" {
+                let stem = url.deletingPathExtension()
+                guard UUID(uuidString: stem.deletingPathExtension().lastPathComponent) != nil,
+                      stem.pathExtension.count == 12, Int64(stem.pathExtension) != nil,
+                      let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true,
+                      let modified = info.contentModificationDate, now.timeIntervalSince(modified) > 72 * 3600 else { continue }
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     private func segments(_ name: UUID) -> [URL] {
@@ -116,7 +133,7 @@ final class NPOpsJournal: @unchecked Sendable {
                                 continue
                             }
                             let checkout = event == "checkout_start"
-                            if (!checkout && !enabled.contains(event)) || (event.hasPrefix("custom_") && version != source) {
+                            if (!checkout && !enabled.contains(event)) || source <= 0 || source > version {
                                 batch.discarded += 1
                                 batch.prefixLength = next
                                 continue
