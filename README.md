@@ -1,4 +1,4 @@
-# NICEPLAY iOS SDK 0.3.7
+# NICEPLAY iOS SDK 0.3.8
 
 ## 运营统计
 
