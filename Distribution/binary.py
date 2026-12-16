@@ -288,11 +288,13 @@ def pod_demo_spec(spec: str):
     return spec
 
 
-def verify_consumer(work: Path, out: Path, swiftpm: bool):
+def verify_consumer(work: Path, out: Path, swiftpm: bool, ops_example=None):
     # Build the demo using only the clean CP files. Never export DerivedData or Pods.
     consumer = work / ("demo-spm" if swiftpm else "demo-pods")
     shutil.copytree(out, consumer)
     demo = consumer / "Demo"
+    if ops_example is not None:
+        copy_file(ops_example, demo / "Sources/OpsExample.swift")
     run(demo, "xcodegen", "generate", "--spec", "project.yml" if swiftpm else "project.cocoapods.yml")
     if swiftpm:
         selector = ["-project", "NicePlayDemo.xcodeproj"]
