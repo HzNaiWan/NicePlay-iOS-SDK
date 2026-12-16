@@ -230,7 +230,10 @@ public class Check : IBridge {
         _ = NicePlaySDK.Features.OpenActivityAsync();
         if (method != "features.openWeb" || payload != "{\"page\":\"activity\"}") throw new Exception("Activity mismatch");
         _ = NicePlaySDK.Features.OpenSupportAsync();
-        if (method != "features.openWeb" || payload != "{\"page\":\"support\"}") throw new Exception("Support mismatch");
+        if (method != "privacy.openSupport" || payload != "{}") throw new Exception("Support mismatch");
+        method = payload = "";
+        NicePlaySDK.Privacy.OpenSupport();
+        if (method != "privacy.openSupport" || payload != "{}") throw new Exception("Privacy support mismatch");
         _ = NicePlaySDK.Features.ShareLinkAsync("https://example.test/");
         if (method != "features.share" || !payload.Contains("\"type\":\"link\"")) throw new Exception("Share mismatch");
         _ = NicePlaySDK.Features.ShareImageAsync("image.png");

@@ -194,7 +194,7 @@ let displayed = await NicePlay.ads.showAppOpen(placement: "lobby")
 `start` 先处理用户协议，再处理按地区配置的 UMP。之后即可进入游戏，无需等待 ATT。UMP 的广告请求状态不能代替三项独立授权。
 
 - `NicePlay.privacy.isPrivacyOptionsRequired` 为 true 时，在设置界面提供“隐私设置”按钮，调 `await NicePlay.privacy.showPrivacyOptions()`。用了账号中心的话，里面已经有。
-- 隐私政策、用户协议、客服入口：`openPrivacyPolicy()`、`openTerms()`、`openSupport()`。
+- `openPrivacyPolicy()` 和 `openTerms()` 打开隐私政策与用户协议。`NicePlay.privacy.openSupport()` 优先打开客服页，系统拒绝打开时尝试客服邮箱，两者都不可用时会提示玩家。返回 `true` 仅表示发起打开请求。`openWeb` 仅用于内置网页。
 - 后台提高协议版本号后，SDK 在下次 `start` 时重新征求协议同意。宿主须重新核对并设置三项授权。
 - 后台开了“韩国条款页”时，韩国地区的玩家看到逐项开关的条款页（地区取 `NicePlayOptions.region`，没填用设备地区）。推送两项的结果用 `NicePlay.privacy.pushConsent`、`nightPushConsent` 读取，游戏设置里的开关用 `setPushConsent(_:nightPushConsent:)` 修改。SDK 只记录和同步同意，发不发推送由游戏自己的推送服务按这个结果决定。
 
