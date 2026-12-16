@@ -15,6 +15,10 @@ class SourceDeliveryTests(unittest.TestCase):
     def test_source_zip_matches_archive_layout_and_excludes_local_files(self):
         source = s.ios_files()
         self.assertIn("niceplay-ios/Package.swift", source)
+        for module in b.MODULES:
+            self.assertIn("niceplay-ios/Sources/" + module + "/" + b.PRIVACY, source)
+        self.assertIn(b"niceplay-ios/Sources/NicePlaySDK/PrivacyInfo.xcprivacy", source[b.PODSPEC.name])
+        self.assertNotIn(b"Link/PrivacyInfo.xcprivacy", source[b.PODSPEC.name])
         self.assertIn("niceplay-ios/Demo/Sources/DemoApp.swift", source)
         self.assertIn("niceplay-ios/Sources/NicePlaySDK/NPAdjustRuntime.swift", source)
         self.assertIn("niceplay-ios/Tests/NicePlayCoreTests/AdjustTests.swift", source)
@@ -37,6 +41,10 @@ class SourceDeliveryTests(unittest.TestCase):
         self.assertIn("Samples~/Demo/NicePlayDemo.cs", files)
         self.assertTrue(files[s.IOS_EDITOR].startswith(b"#define NICEPLAY_SOURCE_DISTRIBUTION\n"))
         self.assertNotIn(s.SWIFT_ENTRY + "NPPreview.swift", files)
+        self.assertNotIn(s.SWIFT_ENTRY + b.PRIVACY, files)
+        self.assertEqual(files["Native~/" + b.PRIVACY].decode(), b.text(b.PRIVACY_PATH))
+        self.assertEqual(files[s.IOS_EDITOR].count(b"AddPrivacyBundle(project, path, package.resolvedPath)"), 2)
+        self.assertIn(b"NicePlaySDKPrivacy.bundle", files[s.IOS_EDITOR])
         for file in ("NPAuthProviders.swift", "NicePlayBridge.swift", "NPAdjustRuntime.swift"):
             self.assertIn(s.SWIFT_ENTRY + file, files)
             self.assertIn(b"enabled: 0", files[s.SWIFT_ENTRY + file + ".meta"])

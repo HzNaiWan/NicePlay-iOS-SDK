@@ -21,6 +21,24 @@ XC = SDK + ".xcframework"
 OUTPUT = IOS / "dist" / f"{SDK}-{VERSION}"
 PODSPEC = ROOT / "NicePlaySDK.podspec"
 MODULES = ("NicePlayCore", SDK)
+PRIVACY = "PrivacyInfo.xcprivacy"
+PRIVACY_PATH = IOS / "Sources" / SDK / PRIVACY
+
+
+def check_privacy(file: Path, *, core=False):
+    require(file.is_file() and not file.is_symlink(), f"Missing SDK privacy manifest: {file.name}")
+    obj = plistlib.loads(file.read_bytes())
+    reasons = {"UserDefaults": "CA92.1", "FileTimestamp": "C617.1"}
+    if not core:
+        reasons["SystemBootTime"] = "35F9.1"
+    rows = obj.get("NSPrivacyAccessedAPITypes", [])
+    expected = {"NSPrivacyAccessedAPICategory" + key: [value] for key, value in reasons.items()}
+    require(len(rows) == len(expected) and
+            {row["NSPrivacyAccessedAPIType"]: row["NSPrivacyAccessedAPITypeReasons"] for row in rows} == expected,
+            "Check required reason API declarations")
+    if not core:
+        require(obj == plistlib.loads(PRIVACY_PATH.read_bytes()), "SDK privacy manifest differs from source")
+    return obj
 
 
 def run(directory: Path, *command: str):
@@ -91,7 +109,7 @@ def project_spec(swiftpm: bool):
     packages, products = swift_dependencies() if swiftpm else ({}, [])
     target = {
         "type": "framework", "platform": "iOS", "deploymentTarget": "15.0",
-        "sources": ["Sources"], "dependencies": products,
+        "sources": ["Sources", {"path": PRIVACY, "buildPhase": "resources"}], "dependencies": products,
         "settings": {"base": {
             "PRODUCT_BUNDLE_IDENTIFIER": "com.niceplay.sdk",
             "MACH_O_TYPE": "staticlib", "SWIFT_VERSION": "5.0",
@@ -158,7 +176,7 @@ let package = Package(
         .target(name: "NicePlayDependencies", dependencies: [
             "NicePlaySDK",
 {links}
-        ], path: "Link")
+        ], path: "Link", resources: [.process("PrivacyInfo.xcprivacy")])
     ]
 )
 """
@@ -175,6 +193,11 @@ def pin_pods(lock: str):
 
 def compile_framework(work: Path, out: Path, swiftpm: bool):
     project = work / ("spm" if swiftpm else "pods")
+    check_privacy(PRIVACY_PATH)
+    check_privacy(IOS / "Sources/NicePlayCore" / PRIVACY, core=True)
+    copy_file(PRIVACY_PATH, project / PRIVACY)
+    # The companion target also carries a resource bundle for hosts that link static code.
+    copy_file(PRIVACY_PATH, out / "Link" / PRIVACY)
     for module in MODULES:
         for file in (IOS / "Sources" / module).glob("*.swift"):
             if file.name != "NPPreview.swift":
@@ -194,6 +217,7 @@ def compile_framework(work: Path, out: Path, swiftpm: bool):
             "-configuration", "Release", "-destination", f"generic/platform={dest}",
             "-archivePath", str(archive), "CODE_SIGNING_ALLOWED=NO")
         framework = archive / "Products/Library/Frameworks/NicePlaySDK.framework"
+        check_privacy(framework / PRIVACY)
         # Fail the assembly if the engine ABI was stripped by the Release build.
         symbols = subprocess.check_output(["xcrun", "nm", "-gU", str(framework / SDK)], text=True)
         for name in ("set_callbacks", "init", "invoke", "query"):
@@ -226,6 +250,7 @@ def slices(xcframework: Path):
         platform = xcframework / identifier / lib["LibraryPath"]
         require("arm64" in lib["SupportedArchitectures"] and (platform / SDK).is_file() and
                 any((platform / "Modules").rglob("*.swiftinterface")), f"Missing interface or arm64: {variant}")
+        check_privacy(platform / PRIVACY)
         found[variant] = platform
     require(set(found) == {"device", "simulator"}, "Both device and simulator required")
     return found

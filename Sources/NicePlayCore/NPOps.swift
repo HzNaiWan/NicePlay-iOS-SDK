@@ -27,6 +27,8 @@ public final class NPOps {
         let received: Int64
         let target: String
         let bearer: String
+        // Distribute idle policy checks without changing the signed ticket expiration.
+        let idleDelay = Int64.random(in: 240_000...300_000)
     }
 
     private let client: NPClient
@@ -339,17 +341,29 @@ public final class NPOps {
 
     private enum Failure: Error { case retry }
 
+    /// 同一会话已完成核验时允许离线排队。重连后必须重新核对票据、环境和授权轮次。
+    private func queueActivity(_ version: UInt64) async {
+        guard active(version), verified, foreground, playable,
+              policy.rules?.events.contains("daily_active") == true else { return }
+        let activityTime = eventNow
+        let day = (activityTime + 28_800_000) / 86_400_000
+        guard day > (policy.day ?? -1) else { return }
+        let result = await enqueue("daily_active", [:], nil, UUID().uuidString, activityTime)
+        if active(version), result == "queued" { policy.day = day; persist() }
+    }
+
     /// 网络等待期间允许切号、撤权与追加。恢复执行时必须再次核对版本和令牌。
     func process(force: Bool = false) async {
         guard loggedIn, !running, !Task.isCancelled else { return }
         if policy.granted && (!privacy() || policy.agreement != agreementVersion()) { return }
         guard policy.pending || authorized else { return }
         let now = client.serverNow()
-        guard now >= retryAt else { return }
         running = true
         defer { running = false }
         let version = revision
         let login = token
+        if !policy.pending { await queueActivity(version) }
+        guard revision == version, loggedIn, now >= retryAt else { return }
         do {
             if policy.pending {
                 let body: JSON = ["granted": policy.granted, "policyVersion": 1]
@@ -370,7 +384,10 @@ public final class NPOps {
                 persist()
             }
             guard active(version) else { return }
-            if ticket == nil || ticket!.expires < eventNow + 10_000 {
+            let time = eventNow
+            if ticket == nil || ticket!.expires <= time + 10_000 {
+                if let ticket, verified, flushAt == nil, added == 0,
+                   !foreground || (!force && time - ticket.issued < ticket.idleDelay) { return }
                 let response = try await signal("ticket", body: [:], owner: login) as? JSON
                 guard active(version) else { return }
                 guard let response, let enabled = Self.flag(response["enabled"]) else { throw Failure.retry }
@@ -382,13 +399,8 @@ public final class NPOps {
                     return
                 }
                 try updateTicket(response, now: now)
-            }
-            let activityTime = eventNow
-            let day = (activityTime + 28_800_000) / 86_400_000
-            if foreground && playable && day > (policy.day ?? -1) && policy.rules?.events.contains("daily_active") == true {
-                let result = await enqueue("daily_active", [:], nil, UUID().uuidString, activityTime)
+                await queueActivity(version)
                 guard active(version) else { return }
-                if result == "queued" { policy.day = day; persist() }
             }
             if let flushAt, force || flushAt <= now || added >= 20 {
                 for _ in 0..<4 {

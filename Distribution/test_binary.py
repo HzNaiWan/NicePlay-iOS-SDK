@@ -184,6 +184,7 @@ class DistributionTests(unittest.TestCase):
             framework = self.xc / key / lib["LibraryPath"]
             b.write(framework / b.SDK, key + " adjustClientVersion " +
                     b" ".join(u.ADJUST_BRIDGE + u.FEATURE_BRIDGE + u.IOS_PRIVACY_BRIDGE).decode())
+            b.copy_file(b.PRIVACY_PATH, framework / b.PRIVACY)
             b.write(framework / "Modules/NicePlaySDK.swiftmodule/arm64.swiftinterface", "// binary interface")
         (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries}))
         b.write(self.ios / "SHA256SUMS", b.sums(self.ios))
@@ -219,7 +220,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(a.read_bytes(), c.read_bytes())
         with tarfile.open(a) as f:
             names = f.getnames()
-            for name in ("Runtime/NicePlay.Core.dll", "Native~/device/libNicePlaySDK.a",
+            for name in ("Runtime/NicePlay.Core.dll", "Native~/PrivacyInfo.xcprivacy", "Native~/device/libNicePlaySDK.a",
                          "Native~/simulator/libNicePlaySDK.a", "Plugins/Android/niceplay-sdk.aar",
                          "Plugins/Android/niceplay-core.jar", "Samples~/Demo/NicePlayDemo.cs"):
                 self.assertIn("package/" + name, names)
@@ -251,6 +252,18 @@ class DistributionTests(unittest.TestCase):
                 archive.writestr("AndroidManifest.xml", manifest.replace(key, value))
             with self.assertRaisesRegex(ValueError, "TikTok placeholders"):
                 u.check_android(self.aar, self.maven / f"niceplay-core/{b.VERSION}/niceplay-core-{b.VERSION}.jar")
+
+    def test_privacy_in_each_slice_is_independent_of_vendor_bundles(self):
+        for platform in b.slices(self.xc).values():
+            manifest = platform / b.PRIVACY
+            b.copy_file(manifest, platform / "Dependency.bundle" / b.PRIVACY)
+            manifest.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing SDK privacy manifest"):
+                b.slices(self.xc)
+            b.copy_file(b.IOS / "Sources/NicePlayCore" / b.PRIVACY, manifest)
+            with self.assertRaisesRegex(ValueError, "required reason"):
+                b.slices(self.xc)
+            b.copy_file(b.PRIVACY_PATH, manifest)
 
     def test_missing_simulator(self):
         (self.xc / "Info.plist").write_bytes(plistlib.dumps({"AvailableLibraries": self.libraries[:1]}))

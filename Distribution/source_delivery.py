@@ -31,6 +31,7 @@ def source_spec() -> str:
     b.require(spec.count(vendor) == 1 and "s.source_files" not in spec, "Unexpected root pod layout")
     return ("# Local source pod. Point :path to the directory containing this file.\n"
             + spec.split("\n", 1)[1].replace(vendor, POD_SOURCE)
+            .replace("Link/PrivacyInfo.xcprivacy", "niceplay-ios/Sources/NicePlaySDK/PrivacyInfo.xcprivacy")
             .replace("s.frameworks = ", "s.frameworks = 'Accelerate', "))
 
 
@@ -72,6 +73,10 @@ def ios_files() -> dict[str, bytes]:
     selected = [b.IOS / rel for rel in ("Package.swift", "Demo/project.yml", "Demo/Sources/DemoApp.swift",
                                        "Demo/Sources/Demo.entitlements")]
     # Preserve the SDK preview and tests needed by the local Swift package, not live-service test harnesses.
+    for module in b.MODULES:
+        resource = b.IOS / "Sources" / module / b.PRIVACY
+        b.check_privacy(resource, core=module == "NicePlayCore")
+        selected.append(resource)
     selected.extend(p for p in tracked_swift() if p.name != "LiveServerTests.swift")
     for path in selected:
         files[path.relative_to(b.ROOT).as_posix()] = checked_text(path)
@@ -122,10 +127,11 @@ def unity_files(ios: dict[str, bytes]) -> dict[str, bytes]:
     b.require(expected and expected.issubset(android), "Missing Android EDM4U dependency")
     b.require(b"LinkNativeSources(path);" in files[IOS_EDITOR], "Missing iOS source export support")
     files[IOS_EDITOR] = b"#define NICEPLAY_SOURCE_DISTRIBUTION\n" + files[IOS_EDITOR]
+    files["Native~/" + b.PRIVACY] = ios["niceplay-ios/Sources/NicePlaySDK/" + b.PRIVACY]
     folder_guid = hashlib.sha256(SWIFT_ENTRY.encode()).hexdigest()[:32]
     files[SWIFT_ENTRY[:-1] + ".meta"] = f"fileFormatVersion: 2\nguid: {folder_guid}\nfolderAsset: yes\n".encode()
     for path, content in ios.items():
-        if not path.startswith("niceplay-ios/Sources/") or path.endswith("/NPPreview.swift"):
+        if not path.startswith("niceplay-ios/Sources/") or not path.endswith(".swift") or path.endswith("/NPPreview.swift"):
             continue
         name = SWIFT_ENTRY + Path(path).name
         b.require(name not in files, f"Duplicate Swift basename: {name}")

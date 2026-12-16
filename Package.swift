@@ -8,7 +8,7 @@ var products: [Product] = [
 ]
 var dependencies: [Package.Dependency] = []
 var targets: [Target] = [
-    .target(name: "NicePlayCore", path: "Sources/NicePlayCore"),
+    .target(name: "NicePlayCore", path: "Sources/NicePlayCore", resources: [.process("PrivacyInfo.xcprivacy")]),
     .testTarget(name: "NicePlayCoreTests", dependencies: ["NicePlayCore"], path: "Tests/NicePlayCoreTests"),
 ]
 
@@ -39,7 +39,8 @@ targets.append(.target(
         .product(name: "TikTokOpenSDKCore", package: "tiktok-opensdk-ios"),
         .product(name: "AdjustSdk", package: "ios_sdk"),
     ],
-    path: "Sources/NicePlaySDK"
+    path: "Sources/NicePlaySDK",
+    resources: [.process("PrivacyInfo.xcprivacy")]
 ))
 }
 #endif

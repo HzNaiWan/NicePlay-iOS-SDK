@@ -15,7 +15,7 @@ from io import BytesIO
 from pathlib import Path
 
 from binary import (ROOT, UNITY, VERSION, OUTPUT, XC, SDK, PODSPEC, require, text, write,
-                    copy_file, digest, sums, slices, run, verify_versions)
+                    copy_file, digest, sums, slices, run, verify_versions, PRIVACY)
 
 MAVEN = ROOT / "niceplay-android/build/4.0/repository/com/niceplay"
 ARCHIVE = f"com.niceplay.sdk-{VERSION}.tgz"
@@ -142,6 +142,7 @@ def stage(directory: Path, dll: Path, ios: Path, maven: Path):
     require(text(ios / "SHA256SUMS") == sums(ios), "iOS checksums failed")
     require(f"s.version = '{VERSION}'" in text(ios / PODSPEC.name), "iOS delivery version mismatch")
     libs = slices(ios / XC)
+    copy_file(libs["device"] / PRIVACY, directory / "Native~" / PRIVACY)
     aar = maven / f"niceplay-sdk/{VERSION}/niceplay-sdk-{VERSION}.aar"
     jar = maven / f"niceplay-core/{VERSION}/niceplay-core-{VERSION}.jar"
     check_android(aar, jar)

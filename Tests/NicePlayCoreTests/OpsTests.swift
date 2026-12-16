@@ -427,6 +427,88 @@ final class OpsTests: XCTestCase {
         XCTAssertEqual(f.uploads.requests.count, 2)
     }
 
+    @MainActor func testIdleSessionRevalidatesWithinFiveMinutesAndStopsIfRevoked() async {
+        let f = Fixture()
+        await f.authorize()
+        f.ops.setForeground(true)
+        for _ in 0..<239 {
+            f.clock.advance(seconds: 1)
+            await f.ops.process()
+        }
+        XCTAssertEqual(f.signed.requests.filter { $0.url.hasSuffix("/ops/ticket") }.count, 1)
+        XCTAssertTrue(f.uploads.requests.isEmpty)
+        f.clock.advance(seconds: 61)
+        f.signed.ok("/ops/ticket", #"{"enabled":false}"#)
+        await f.ops.process()
+        XCTAssertEqual(f.signed.requests.filter { $0.url.hasSuffix("/ops/ticket") }.count, 2)
+        XCTAssertEqual(f.ops.status, "disabled")
+        let state = await f.report("off")
+        XCTAssertEqual(state, "disabled")
+        XCTAssertTrue(f.uploads.requests.isEmpty)
+    }
+
+    @MainActor func testFirstEventAfterIdleNeedsFreshTicketAndTheSameScope() async throws {
+        for mode in ["same","epoch","environment","revoked"] {
+            let f = Fixture()
+            await f.authorize()
+            f.ops.setForeground(true)
+            f.clock.advance(seconds: 150)
+            await f.ops.process()
+            XCTAssertEqual(f.signed.requests.filter { $0.url.hasSuffix("/ops/ticket") }.count, 1)
+            let state = await f.report("first")
+            XCTAssertEqual(state, "queued")
+            switch mode {
+            case "epoch": f.ticket(epoch: 34)
+            case "environment": f.ticket(env: "PRODUCTION")
+            case "revoked": f.signed.ok("/ops/ticket", #"{"enabled":false}"#)
+            default: f.ticket()
+            }
+            await f.ops.process(force: true)
+            XCTAssertEqual(f.signed.requests.filter { $0.url.hasSuffix("/ops/ticket") }.count, 2)
+            if mode == "same" {
+                XCTAssertEqual(f.uploads.requests.count, 1)
+                XCTAssertEqual(events(try XCTUnwrap(f.uploads.requests.first)).first?.str("eventId"), "first")
+            } else {
+                XCTAssertTrue(f.uploads.requests.isEmpty, mode)
+            }
+        }
+    }
+
+    @MainActor func testOfflineVerifiedDayRetainsPlayableTimeAndRevalidatesBeforeUpload() async throws {
+        let f = Fixture()
+        f.clock.time = 1_800_000_000_000 / 86_400_000 * 86_400_000 + 57_450_000
+        f.ticket()
+        await f.authorize()
+        f.ops.setForeground(true)
+        f.ops.setPlayable(true)
+        await f.ops.process()
+        XCTAssertEqual(f.uploads.requests.count, 1)
+        f.signed.offline = true
+        f.clock.advance(seconds: 151)
+        let played = f.clock.time
+        await f.ops.process()
+        XCTAssertEqual(f.uploads.requests.count, 1)
+        f.ops.setPlayable(false)
+        let state = await f.report("offline")
+        XCTAssertEqual(state, "queued")
+        f.signed.offline = false
+        f.clock.advance(seconds: 3)
+        f.ticket()
+        await f.ops.process(force: true)
+        f.ops.setPlayable(true)
+        await f.ops.process(force: true)
+        XCTAssertEqual(f.uploads.requests.count, 2)
+        let sent = events(try XCTUnwrap(f.uploads.requests.last))
+        XCTAssertEqual(sent.map { $0.str("eventName") }, ["daily_active", "board_enter"])
+        XCTAssertEqual(sent.first?["eventTime"] as? Int64, played)
+        XCTAssertEqual(sent.last?.str("eventId"), "offline")
+        f.clock.advance(seconds: 600)
+        f.ops.setForeground(false)
+        let before = f.signed.requests.count
+        await f.ops.process(force: true)
+        XCTAssertEqual(f.signed.requests.count, before)
+    }
+
     @MainActor func testPermittedCustomEventsSurviveVersionChangeForServerValidation() async throws {
         let f = Fixture()
         await f.authorize()

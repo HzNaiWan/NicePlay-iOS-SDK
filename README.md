@@ -1,4 +1,6 @@
-# NICEPLAY iOS SDK 0.3.8
+# NICEPLAY iOS SDK 0.3.9
+
+此分支是内部候选版本。SwiftPM 或 CocoaPods 接入后，归档中应包含 NicePlay 自身的 `PrivacyInfo.xcprivacy`。它说明 SDK 的必需理由 API。请按游戏启用的登录、付费、广告、运营统计与归因功能，复核实际数据用途、跟踪域名和 Xcode 隐私报告。不要覆盖宿主清单。
 
 ## 运营统计
 
