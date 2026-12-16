@@ -34,9 +34,16 @@ if NicePlay.ops.status == "ready" {
 - 切换游戏或环境请重启进程，切号后核对角色、区服和权益。
 - 检查 `NicePlay.initialize` 的返回值。基础统计、Adjust 归因和崩溃诊断分别取得授权。后台按平台发布应用令牌、事件映射与购买收入策略。
 
-## 编译与测试
+## 预编译包接入
 
-在包含 Package.swift 的解压目录运行以下命令。示例应用默认使用占位配置，实际联调前替换 DemoConfig 和工程中对应的渠道参数。
+将 `NicePlaySDK-0.3.9.zip` 解压到新目录，在根目录执行 `shasum -a 256 -c SHA256SUMS`。以下两种方式任选一种，使用同一解压目录内配套的依赖锁。
+
+- SwiftPM 添加解压根目录的本地包，选择产品 `NicePlaySDK`。保留 `SPM/NicePlaySDK.xcframework`、`SPM/Package.resolved` 和 `Link/Dependencies.swift`。验证示例时在 `Demo` 目录执行 `xcodegen generate --spec project.yml`，打开生成的工程。
+- CocoaPods 在宿主 target 下用 `pod 'NicePlaySDK', :path => '../NicePlayBinary'` 指向解压根目录。按 `Demo/Podfile.example` 合并静态链接和三方依赖设置。验证示例时在全新解压的 `Demo` 目录执行 `xcodegen generate --spec project.cocoapods.yml`、`cp Podfile.example Podfile` 和 `pod install`，打开生成的工作区。
+
+## 源码编译与测试
+
+以下步骤仅用于源码工程。在 `niceplay-ios` 子目录运行以下命令。示例应用默认使用占位配置，实际联调前替换 DemoConfig 和工程中对应的渠道参数。
 
 ```sh
 NICEPLAY_CORE_ONLY=1 swift test --skip LiveServerTests
@@ -53,7 +60,7 @@ SwiftPM 和 CocoaPods 请分别使用同包的框架和依赖锁。独立示例�
 
 ### 1. 添加依赖和工程配置
 
-Swift Package Manager 添加解压后的本地包 `niceplay-ios` 并选择产品 `NicePlaySDK`。使用 CocoaPods 时，指向包含 `NicePlaySDK.podspec` 的源码包根目录。在下面示例中将 target 和 SDK 路径替换成项目实际值。已有 post_install 时请合并设置。
+使用预编译包时按上面的预编译包接入步骤操作。仅在选择源码包时，Swift Package Manager 添加解压后的本地包 `niceplay-ios` 并选择产品 `NicePlaySDK`，CocoaPods 指向包含 `NicePlaySDK.podspec` 的源码包根目录。在下面示例中将 target 和 SDK 路径替换成项目实际值。已有 post_install 时请合并设置。
 
 ```ruby
 platform :ios, '15.0'
