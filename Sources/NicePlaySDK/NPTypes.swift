@@ -17,6 +17,12 @@ public struct NicePlayOptions {
     /// 玩家所在地区（两位国家代码，如 "KR"），决定是否使用地区专用的条款页。不填时用设备的地区设置。
     public var region = ""
 
+    /// 游戏语言（如 zh-Hant、ja-JP）。空值或暂不支持时按设备语言、英文顺序回退，不改变地区。
+    public var language = ""
+
+    /// 需要玩家明确选择才可启用可选功能的场景设为 true。
+    public var requireExplicitConsent = false
+
     /// Google 登录用的 iOS 客户端 ID（Google Cloud 里类型为 iOS 的 OAuth 客户端）。
     /// 同一个值要加到 NICEPLAY 后台 Google 登录渠道的“客户端 ID”列表里，否则服务器会拒绝登录。
     public var googleClientID = ""

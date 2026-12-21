@@ -100,6 +100,90 @@ private actor SuspendedUpload: NPTransport {
 }
 
 final class OpsTests: XCTestCase {
+    @MainActor func testImplicitOpsGrantNeedsOnlinePlayerStartupAndPlatformConfirmation() async throws {
+        let f = Fixture()
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertEqual(f.ops.consentStatus, "unavailable")
+        f.consent.agreed = false
+        f.ops.session(playerId: "101", token: f.client.token)
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertEqual(f.ops.consentStatus, "unset")
+        f.consent.agreed = true
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: true)
+        XCTAssertEqual(f.ops.consentStatus, "unset")
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertEqual(f.ops.consentStatus, "grant_pending")
+        XCTAssertFalse(f.ops.allowsCheckout(playerId: "101"))
+        f.signed.ok("/ops/default-consent", #"{"granted":true,"synced":true}"#)
+        await f.ops.process()
+        let request = try XCTUnwrap(f.signed.requests.first)
+        XCTAssertTrue(request.url.hasSuffix("/ops/default-consent"))
+        XCTAssertEqual(body(request)["policyVersion"] as? Int, 1)
+        XCTAssertNil(body(request)["granted"])
+        XCTAssertEqual(f.ops.status, "ready")
+        XCTAssertTrue(f.ops.allowsCheckout(playerId: "101"))
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: true)
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        XCTAssertFalse(f.ops.allowsCheckout(playerId: "101"))
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+    }
+
+    @MainActor func testDefaultCannotOverrideRemoteWithdrawalOrRetryAsManualGrant() async {
+        for manual in [false, true] {
+            let f = Fixture()
+            f.ops.session(playerId: "101", token: f.client.token)
+            if manual {
+                XCTAssertTrue(f.ops.setConsent(true))
+            } else {
+                f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+            }
+            let restored = f.make()
+            restored.session(playerId: "101", token: f.client.token)
+            restored.applyPreferenceDefaults(requireExplicitConsent: manual)
+            // 旧服务无默认接口，不能退回到有覆盖能力的手动授权接口。
+            await restored.process()
+            XCTAssertEqual(restored.consentStatus, "grant_pending")
+            f.clock.advance(seconds: 10)
+            f.signed.ok("/ops/default-consent", #"{"granted":false,"synced":true}"#)
+            await restored.process()
+            XCTAssertEqual(restored.consentStatus, "revoked")
+            restored.session(playerId: nil, token: nil)
+            restored.session(playerId: "101", token: f.client.token)
+            restored.applyPreferenceDefaults(requireExplicitConsent: false)
+            XCTAssertEqual(restored.consentStatus, "revoked")
+            XCTAssertEqual(f.signed.requests.count, 2)
+            XCTAssertTrue(f.signed.requests.allSatisfy { $0.url.hasSuffix("/ops/default-consent") })
+            XCTAssertTrue(restored.setConsent(true))
+            await restored.process()
+            XCTAssertEqual(restored.consentStatus, "granted")
+            XCTAssertTrue(f.signed.requests.contains { $0.url.hasSuffix("/ops/consent") })
+        }
+    }
+
+    @MainActor func testRegionGatePausesCollectionButPermitsWithdrawal() async {
+        let f = Fixture()
+        var allowed = false
+        let ops = NPOps(client: f.client, store: f.store, directory: f.root, upload: f.uploads, automatic: false,
+                        allowsCollection: { allowed }, privacy: { true })
+        ops.session(playerId: "101", token: f.client.token)
+        ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        await ops.process()
+        XCTAssertEqual(ops.status, "disabled")
+        XCTAssertEqual(ops.consentStatus, "grant_pending")
+        XCTAssertTrue(f.signed.requests.isEmpty)
+        allowed = true
+        f.signed.ok("/ops/default-consent", #"{"granted":true,"synced":true}"#)
+        await ops.process()
+        XCTAssertEqual(ops.status, "ready")
+        allowed = false
+        XCTAssertFalse(ops.allowsCheckout(playerId: "101"))
+        XCTAssertTrue(ops.setConsent(false))
+        f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+        await ops.process()
+        XCTAssertEqual(ops.consentStatus, "revoked")
+    }
+
     @MainActor func testWithdrawalOnAnotherDeviceCancelsInflightGrant() async {
         for confirmed in [false, true] {
             let f = Fixture()

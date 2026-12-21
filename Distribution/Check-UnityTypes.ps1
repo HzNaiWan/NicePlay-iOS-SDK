@@ -115,6 +115,7 @@ public class Check : IBridge {
     public void Init(string json) { inits++; }
     public string Query(string name, string args) {
         if (name == "analytics.adid") return "{\"value\":\"synthetic\"}";
+        if (name == "privacy.preferences") return "{\"firebase\":true,\"adjust\":false,\"diagnostics\":true,\"ops\":false}";
         if (name == "analytics.lastDeepLink") return "{\"url\":\"https://promo.example.org/one\"}";
         return "{}";
     }
@@ -159,6 +160,7 @@ public class Check : IBridge {
         var dispatcher = new Dispatcher();
         foreach (bool allowed in new[] { false, true }) {
             var bridge = allowed ? new SimulatedBridge(true) : new SimulatedBridge();
+            bridge.Init("{}");
             string Invoke(string command, int expected = 0) {
                 int? code = null;
                 string json = null;
@@ -189,6 +191,12 @@ public class Check : IBridge {
     public static void Run() {
         CheckGuestPayments();
         var settings = new NicePlaySettings { debug = true };
+        if (settings.ToOptions().requireExplicitConsent || settings.ToOptions().language != "")
+            throw new Exception("Incorrect defaults for SDK language or privacy policy");
+        settings.language = " zh-Hant ";
+        settings.requireExplicitConsent = true;
+        if (!settings.ToOptions().requireExplicitConsent || settings.ToOptions().language != "zh-Hant")
+            throw new Exception("SDK language or privacy policy not forwarded");
         if (settings.ToOptions().editorGuestPayEnabled ||
             !Attribute.IsDefined(typeof(NicePlayOptions).GetField("editorGuestPayEnabled"), typeof(NonSerializedAttribute)))
             throw new Exception("The editor guest switch must default to off and stay out of native initialization");
@@ -258,17 +266,25 @@ public class Check : IBridge {
         if (method != "ads.showAppOpen" || payload != "{\"placement\":\"home\"}") throw new Exception("App open mismatch");
         _ = NicePlaySDK.Privacy.RequestConsentAsync();
         if (method != "privacy.requestConsent") throw new Exception("Consent refresh not bridged");
+        _ = NicePlaySDK.SetLanguageAsync("zh-Hant");
+        Reply("setLanguage", "{\"language\":\"zh-Hant\"}", "{}");
+        _ = NicePlaySDK.SetLanguageAsync(null);
+        Reply("setLanguage", "{\"language\":\"\"}", "{}");
+        _ = NicePlaySDK.Privacy.ShowPreferencesAsync();
+        Reply("privacy.showPreferences", "{}", "{}");
+        var prefs = NicePlaySDK.Privacy.Preferences;
+        if (!prefs.firebase || prefs.adjust || !prefs.diagnostics || prefs.ops)
+            throw new Exception("SDK preferences mapped incorrectly");
+        prefs.diagnostics = false;
+        _ = NicePlaySDK.Privacy.SetPreferencesAsync(prefs);
+        Reply("privacy.setPreferences", "{\"firebase\":true,\"adjust\":false,\"diagnostics\":false,\"ops\":false}", "{}");
         foreach (bool firebase in new[] {false, true})
         foreach (bool adjust in new[] {false, true}) {
             NicePlaySDK.Analytics.SetConsent(firebase, adjust);
             string expected = "{\"firebase\":" + (firebase ? "true" : "false") + ",\"adjust\":" + (adjust ? "true" : "false") + "}";
             Reply("analytics.setConsent", expected, "{}");
             foreach (bool diagnostics in new[] {false, true}) {
-#if UNITY_IOS
                 string three = expected.TrimEnd('}') + ",\"diagnostics\":" + (diagnostics ? "true" : "false") + "}";
-#else
-                string three = "{\"firebase\":" + (firebase && diagnostics ? "true" : "false") + ",\"adjust\":" + (adjust ? "true" : "false") + "}";
-#endif
                 NicePlaySDK.Analytics.SetConsent(firebase, adjust, diagnostics);
                 Reply("analytics.setConsent", three, "{}");
                 var sent = NicePlaySDK.Analytics.SetConsentAsync(firebase, adjust, diagnostics);

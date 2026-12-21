@@ -15,6 +15,16 @@ public final class NPLogUploader: @unchecked Sendable {
     private let lock = NSLock()
     private var queue = [[String: Any]]()
     private var until: Int64 = 0
+    private var scope = NPDiagnosticsScope()
+
+    @discardableResult
+    public func setDiagnosticsOwner(_ token: String?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard scope.update(token) else { return false }
+        until = 0
+        queue.removeAll()
+        return true
+    }
 
     public init(api: NPAPI, appVersion: String, deviceModel: String, osVersion: String) {
         self.api = api
@@ -26,7 +36,7 @@ public final class NPLogUploader: @unchecked Sendable {
     /// 上传到什么时候为止（服务器时间，毫秒）。0 表示没开。
     public var activeUntil: Int64 {
         lock.lock(); defer { lock.unlock() }
-        return until
+        return scope.permits(api.client) ? until : 0
     }
 
     public var active: Bool { activeUntil > api.client.serverNow() }
@@ -34,35 +44,38 @@ public final class NPLogUploader: @unchecked Sendable {
     /// 问服务器这个玩家或设备要不要上传。问不到时保持原样。返回当前是否在上传。
     @discardableResult
     public func refreshPolicy() async -> Bool {
-        if let policy = try? await api.logPolicy() {
-            let verbose = policy["verbose"] as? Bool ?? false
-            let expireAt = (policy["expireAt"] as? NSNumber)?.int64Value ?? 0
-            setUntil(verbose ? expireAt : 0)
-        }
-        let now = active
-        if !now { clearQueue() }
-        return now
+        guard let captured = currentScope() else { return false }
+        let policy = try? await api.logPolicy(expectedToken: captured.owner)
+        return apply(policy, captured)
     }
 
     // 锁只在同步方法里拿，不跨 await
-    private func setUntil(_ value: Int64) {
+    private func currentScope() -> NPDiagnosticsScope? {
         lock.lock(); defer { lock.unlock() }
-        until = value
+        return scope.permits(api.client) ? scope : nil
     }
 
-    private func clearQueue() {
+    private func apply(_ policy: [String: Any]?, _ captured: NPDiagnosticsScope) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        guard captured == scope, scope.permits(api.client) else { return false }
+        if let policy {
+            let verbose = policy["verbose"] as? Bool ?? false
+            let expireAt = (policy["expireAt"] as? NSNumber)?.int64Value ?? 0
+            until = verbose ? expireAt : 0
+        }
+        if until > api.client.serverNow() { return true }
         queue.removeAll()
+        return false
     }
 
     /// 记一行。没开上传时直接返回，不占内存。
     public func add(level: String, message: String) {
-        guard active else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard until > api.client.serverNow(), scope.permits(api.client) else { return }
         let entry: [String: Any] = [
             "level": level, "message": String(NPRedactor.redact(message).prefix(NPLogUploader.maxMessage)),
             "clientTime": api.client.serverNow(),
         ]
-        lock.lock(); defer { lock.unlock() }
         if queue.count >= NPLogUploader.maxQueue { queue.removeFirst() }
         queue.append(entry)
     }
@@ -75,26 +88,28 @@ public final class NPLogUploader: @unchecked Sendable {
     /// 把攒着的都传上去，一次请求最多 100 行。网络失败时放回队列等下次，其他失败直接丢弃。
     public func flush() async {
         while true {
-            let batch = takeBatch()
-            if batch.isEmpty { return }
+            guard let (batch, captured) = takeBatch() else { return }
             do {
-                try await api.uploadLogs(appVersion: appVersion, deviceModel: deviceModel, osVersion: osVersion, logs: batch)
+                try await api.uploadLogs(appVersion: appVersion, deviceModel: deviceModel, osVersion: osVersion,
+                                         logs: batch, expectedToken: captured.owner)
             } catch {
-                if let error = error as? NPError, error.isNetwork { putBack(batch) }
+                if let error = error as? NPError, error.isNetwork { putBack(batch, captured) }
                 return
             }
         }
     }
 
-    private func takeBatch() -> [[String: Any]] {
+    private func takeBatch() -> ([[String: Any]], NPDiagnosticsScope)? {
         lock.lock(); defer { lock.unlock() }
+        guard !queue.isEmpty, scope.permits(api.client) else { return nil }
         let batch = Array(queue.prefix(NPLogUploader.batchSize))
         queue.removeFirst(batch.count)
-        return batch
+        return (batch, scope)
     }
 
-    private func putBack(_ batch: [[String: Any]]) {
+    private func putBack(_ batch: [[String: Any]], _ captured: NPDiagnosticsScope) {
         lock.lock(); defer { lock.unlock() }
+        guard captured == scope, scope.permits(api.client) else { return }
         queue.insert(contentsOf: batch, at: 0)
         if queue.count > NPLogUploader.maxQueue { queue.removeFirst(queue.count - NPLogUploader.maxQueue) }
     }

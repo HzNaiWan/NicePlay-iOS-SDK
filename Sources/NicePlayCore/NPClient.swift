@@ -1,6 +1,6 @@
 import Foundation
 
-public let npSDKVersion = "0.3.9"
+public let npSDKVersion = "0.3.10"
 
 /// 接入一款游戏需要的参数。appKey 是客户端密钥；serverSecret 绝不能放进客户端。
 public struct NPConfig {
@@ -27,6 +27,7 @@ public final class NPClient: @unchecked Sendable {
     public static let clientPrefix = "/sdk/client/v1"
 
     public let config: NPConfig
+    private let languages: NPLanguage?
     private let transport: NPTransport
     private let clock: NPClock
     private let lock = NSLock()
@@ -34,10 +35,12 @@ public final class NPClient: @unchecked Sendable {
     private var _token: String?
     private var _deviceId: String
     private var _onSessionRejected: ((NPError) -> Void)?
+    private var _onRejectedToken: ((NPError, String) -> Void)?
     private var _logger: ((String) -> Void)?
 
-    public init(config: NPConfig, transport: NPTransport = NPURLSessionTransport(), clock: @escaping NPClock = npSystemClock) {
+    public init(config: NPConfig, languages: NPLanguage? = nil, transport: NPTransport = NPURLSessionTransport(), clock: @escaping NPClock = npSystemClock) {
         self.config = config
+        self.languages = languages
         _deviceId = config.deviceId
         self.transport = transport
         self.clock = clock
@@ -64,6 +67,12 @@ public final class NPClient: @unchecked Sendable {
     public var onSessionRejected: ((NPError) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return _onSessionRejected }
         set { lock.lock(); _onSessionRejected = newValue; lock.unlock() }
+    }
+
+    /// 内部会话处理需要请求实际携带的令牌，不能在异步回调中重读当前令牌。
+    var onRejectedToken: ((NPError, String) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onRejectedToken }
+        set { lock.lock(); _onRejectedToken = newValue; lock.unlock() }
     }
 
     /// 每次接口调用的结果（成功或失败各一行，不含令牌和请求内容），由外层决定怎么打印。
@@ -127,7 +136,7 @@ public final class NPClient: @unchecked Sendable {
             "X-NP-Sign": NPSigner.sign(method: method, path: fullPath, appId: config.appId, timestamp: timestamp, nonce: nonce, body: raw ?? Data(), key: config.appKey),
             "X-NP-Platform": config.platform,
             "X-NP-SdkVersion": config.sdkVersion,
-            "Accept-Language": config.language,
+            "Accept-Language": languages?.tag ?? config.language,
             "Accept": "application/json",
         ]
         let installation = deviceId
@@ -163,6 +172,7 @@ public final class NPClient: @unchecked Sendable {
             : NPError(code, envelope["message"] as? String ?? "Request failed")
         if let currentToken = currentToken, !currentToken.isEmpty, currentToken == token,
            code == NPErrorCode.serverTokenInvalid || code == NPErrorCode.serverBanned || code == NPErrorCode.serverAccountDeleted {
+            onRejectedToken?(error, currentToken)
             onSessionRejected?(error)
         }
         return (.failure(error), serverTime)

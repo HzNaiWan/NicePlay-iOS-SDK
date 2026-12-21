@@ -106,14 +106,26 @@ public final class NPAPI: @unchecked Sendable {
     }
 
     public func reportErrors(appVersion: String, deviceModel: String, osVersion: String, logs: [[String: Any]]) async throws {
-        try await client.call("POST", "/log/error", body: ["appVersion": appVersion, "deviceModel": deviceModel, "osVersion": osVersion, "logs": logs])
+        try await reportErrors(appVersion: appVersion, deviceModel: deviceModel, osVersion: osVersion, logs: logs, expectedToken: nil)
+    }
+
+    func reportErrors(appVersion: String, deviceModel: String, osVersion: String, logs: [[String: Any]], expectedToken: String?) async throws {
+        try await client.call("POST", "/log/error", body: ["appVersion": appVersion, "deviceModel": deviceModel, "osVersion": osVersion, "logs": logs], expectedToken: expectedToken)
     }
 
     /// 这个玩家或设备要不要上传详细日志：`{"verbose": true, "expireAt": 毫秒时间戳}`。
-    public func logPolicy() async throws -> [String: Any] { try object(await client.call("GET", "/log/policy")) }
+    public func logPolicy() async throws -> [String: Any] { try await logPolicy(expectedToken: nil) }
+
+    func logPolicy(expectedToken: String?) async throws -> [String: Any] {
+        try object(await client.call("GET", "/log/policy", expectedToken: expectedToken))
+    }
 
     public func uploadLogs(appVersion: String, deviceModel: String, osVersion: String, logs: [[String: Any]]) async throws {
-        try await client.call("POST", "/log/batch", body: ["appVersion": appVersion, "deviceModel": deviceModel, "osVersion": osVersion, "logs": logs])
+        try await uploadLogs(appVersion: appVersion, deviceModel: deviceModel, osVersion: osVersion, logs: logs, expectedToken: nil)
+    }
+
+    func uploadLogs(appVersion: String, deviceModel: String, osVersion: String, logs: [[String: Any]], expectedToken: String?) async throws {
+        try await client.call("POST", "/log/batch", body: ["appVersion": appVersion, "deviceModel": deviceModel, "osVersion": osVersion, "logs": logs], expectedToken: expectedToken)
     }
 
     // MARK: 公告、礼包码

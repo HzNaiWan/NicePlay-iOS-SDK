@@ -73,7 +73,7 @@ public final class NPConsentUpdate {
     }
 }
 
-/// 仅在当前进程持有宿主传入的选择。已知缓存玩家只用来校验身份，不从缓存恢复授权。
+/// 仅保存本进程当前会话的开关。缓存身份只用于校验，联网确认玩家后由 SDK 恢复偏好。
 public struct NPAnalyticsConsent {
     private var owner: String?
     private var version: Int?

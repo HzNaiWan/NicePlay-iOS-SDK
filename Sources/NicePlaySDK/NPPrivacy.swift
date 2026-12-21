@@ -17,6 +17,7 @@ public final class NPPrivacy {
     private var consentGeneration = 0
     private var presentingConsent = false
     private var presentingTracking = false
+    private weak var preferencesPage: NPPreferencesController?
     var started = false
 
     /// 协议同意状态变了。参数表示是不是玩家刚同意了协议（false 是只改了推送同意）。SDK 用它记事件、同步给服务器。
@@ -150,6 +151,44 @@ public final class NPPrivacy {
         onConsentChanged?()
         return analytics.runtime.hasTrackingPurpose && policy(firebase: false, adjust: analytics.adjustConsent).adjust
     }
+
+    /// 未登录时返回该宿主的初始界面值，登录后读取当前玩家偏好。实际采集仍受系统和服务端限制。
+    public var preferences: NPPrivacyPreferences { NicePlay.analytics.preferences }
+
+    /// 仅当前已完成启动流程的在线玩家可以保存。保存本地选择后，运营统计仍须等服务端确认。
+    public func setPreferences(_ value: NPPrivacyPreferences) throws {
+        guard NicePlay.preferenceUser != nil else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
+        guard NicePlay.analytics.save(value) else { throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed")) }
+    }
+
+    /// 打开 SDK 四项偏好设置。关闭时返回，取消不写入。独立于 Google UMP 表单。
+    public func showPreferences(from presenter: UIViewController? = nil) async throws {
+        guard let user = NicePlay.preferenceUser else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
+        guard preferencesPage == nil, !presentingConsent, !presentingTracking,
+              let host = NPDialogs.top(from: presenter), host.viewIfLoaded?.window != nil,
+              !host.isBeingDismissed, host.presentedViewController == nil else {
+            throw NPError(NPErrorCode.busy, "Cannot show privacy preferences")
+        }
+        let initial = preferences
+        let version = config.agreementVersion
+        let selection: NPPrivacyPreferences? = await withCheckedContinuation { continuation in
+            let page = NPPreferencesController(initial) { continuation.resume(returning: $0) }
+            let navigation = UINavigationController(rootViewController: page)
+            navigation.modalPresentationStyle = .pageSheet
+            preferencesPage = page
+            host.present(navigation, animated: true)
+        }
+        preferencesPage = nil
+        guard let selection else { return }
+        // 弹窗期间可能切号、更新协议或收到运营统计拒绝，不能用旧快照重新开启。
+        guard NicePlay.preferenceUser?.userId == user.userId, NicePlay.preferenceUser?.token == user.token,
+              config.agreementVersion == version, preferences == initial else {
+            throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed"))
+        }
+        try setPreferences(selection)
+    }
+
+    func closePreferences() { preferencesPage?.cancel() }
 
     /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
     public func showPrivacyOptions(from presenter: UIViewController? = nil) async {

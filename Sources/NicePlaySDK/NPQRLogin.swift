@@ -90,11 +90,9 @@ public final class NPQRLogin {
         guard NPQRChallenge.parse(raw) != nil, raw != challenge?.qrText else {
             throw NPError(NPErrorCode.badRequest, "Invalid login QR")
         }
-        let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-        let answer = await NPDialogs.modal(from: host, title: chinese ? "扫码登录" : "QR login",
-            message: chinese ? "允许显示此二维码的设备登录当前账号？仅在你本人操作该设备时允许。" :
-                               "Allow the device showing this QR code to sign in to your account? Only approve your own device.",
-            buttons: [.init(title: chinese ? "拒绝" : "Deny"), .init(title: chinese ? "允许登录" : "Allow sign-in", primary: true)],
+        let answer = await NPDialogs.modal(from: host, title: NPStrings.get("qr_title"),
+            message: NPStrings.get("qr_message", user.userId),
+            buttons: [.init(title: NPStrings.get("qr_deny")), .init(title: NPStrings.get("qr_approve"), primary: true)],
             dismissable: false)
         guard let answer, enabled, generation == stamp, NicePlay.currentUser?.userId == user.userId,
               NicePlay.currentUser?.isGuest == false, NicePlay.currentUser?.offline == false,

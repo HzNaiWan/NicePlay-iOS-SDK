@@ -173,6 +173,7 @@ private final class NPWebController: UIViewController, WKNavigationDelegate, WKS
         web.navigationDelegate = self
         web.translatesAutoresizingMaskIntoConstraints = false
         let button = UIButton(type: .close)
+        button.accessibilityLabel = NPStrings.get("web_close")
         button.addTarget(self, action: #selector(close), for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(web)
@@ -184,7 +185,9 @@ private final class NPWebController: UIViewController, WKNavigationDelegate, WKS
             web.topAnchor.constraint(equalTo: button.bottomAnchor), web.bottomAnchor.constraint(equalTo: area.bottomAnchor),
             web.leadingAnchor.constraint(equalTo: area.leadingAnchor), web.trailingAnchor.constraint(equalTo: area.trailingAnchor)
         ])
-        web.load(URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
+        var request = URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue(NPDevice.language, forHTTPHeaderField: "Accept-Language")
+        web.load(request)
     }
 
     private func stop() {
@@ -238,7 +241,10 @@ private final class NPWebController: UIViewController, WKNavigationDelegate, WKS
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { timer?.cancel() }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { close() }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { close() }
+        if !closed && (error as NSError).code != NSURLErrorCancelled {
+            close()
+            NPToast.show(NPStrings.get("web_error"))
+        }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

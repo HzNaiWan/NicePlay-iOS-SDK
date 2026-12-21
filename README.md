@@ -1,6 +1,8 @@
-# NICEPLAY iOS SDK 0.3.9
+# NICEPLAY iOS SDK 0.3.10
 
 ## 客户端升级范围
+
+**0.3.10** 由 SDK 管理四项隐私偏好。先确认服务端支持 `/sdk/client/v1/ops/default-consent`，再整体升级客户端。请把游戏设置中的入口接到 SDK 隐私偏好页，移除启动或登录时写入固定开关值的代码。首次初始化时传入游戏语言，留空跟随设备。
 
 0.3.8 可继续现有初始化、登录和运营埋点联调。后台订单对账、留存分母和数据质量提示由服务端提供，不要求更换 SDK。
 
@@ -10,11 +12,17 @@
 
 **SDK 最低版本为 0.3.9**。iOS 增加 NicePlay 自有隐私清单。SwiftPM 或 CocoaPods 接入后，归档中应包含 NicePlay 自身的 `PrivacyInfo.xcprivacy`。它说明 SDK 的必需理由 API。请按游戏启用的登录、付费、广告、运营统计与归因功能，复核实际数据用途、跟踪域名和 Xcode 隐私报告。不要覆盖宿主清单。
 
+## 四项隐私偏好与语言（当前源码）
+
+SDK 的“隐私偏好”页提供 Firebase 基础统计、Adjust 广告归因、崩溃诊断和运营统计四个开关。新玩家默认全开，可随时从账号中心进入该页关闭。游戏也可在自己的设置菜单直接打开同一页。接入时请移除每次登录自动调用旧授权接口的逻辑，以免覆盖玩家选择。
+
+界面默认值与实际采集权限分开。登录前、离线游客、未接受必需协议或适用的 UMP 流程未通过时均不采集。ATT、Firebase 宿主配置和运营服务端确认仍须单独满足。需要玩家主动同意的地区或人群请在初始化前设 `options.requireExplicitConsent = true`，未选择的项目会保持关闭。默认值不会记作玩家点击同意。
+
 ## 运营统计
 
-在主线程读取 `NicePlay.ops.consentStatus`，查看当前玩家的选择及同步进度。未连接玩家会话时为 `unavailable`，没有选择记录时为 `unset`。同意后从 `grant_pending` 变为 `granted`。撤回会立即停采并清除本地待发队列，`revoke_pending` 时请提示“本机已停止统计，等待平台确认”。只有 `revoked` 才能显示“平台已确认撤回”。断网时请保留本地数据，原玩家下次在线登录会优先同步。此期间重新同意会返回 false，等待确认撤回后再由玩家主动选择。不要每次登录自动授权。
+在主线程读取 `NicePlay.ops.consentStatus`，查看当前玩家的选择及同步进度。未连接玩家会话时为 `unavailable`，没有选择记录时为 `unset`。默认开启或玩家同意后，状态从 `grant_pending` 变为 `granted`。撤回会立即停采并清除本地待发队列，`revoke_pending` 时请提示“本机已停止统计，等待平台确认”。只有 `revoked` 才能显示“平台已确认撤回”。断网时请保留本地数据，原玩家下次在线登录会优先同步。此期间重新同意会返回 false，等待确认撤回后再由玩家主动选择。不要每次登录自动授权。
 
-游戏登录并独立取得授权后调用 `NicePlay.ops.setConsent(true)`。返回 true 表示已记录选择。以 `NicePlay.ops.status` 判断是否已取得规则。pending 时异步等候，ready 后再用 `await NicePlay.ops.report(...)` 记录本次会话的真实动作，disabled 时停止。不要阻塞游戏启动。可玩状态变化时调用 `NicePlay.ops.setPlayable(...)`。撤回时调用 `NicePlay.ops.setConsent(false)`。queued 仅表示已在本地排队。
+登录后 SDK 通过 `/ops/default-consent` 核验新玩家的默认偏好或跨会话尚未确认的开启请求，已有撤回优先。服务端尚未支持此接口时保持等待，不回退到手动授权。只有玩家主动修改运营统计时才使用 `NicePlay.ops.setConsent(...)`，返回 true 表示本机已记录选择。以 `NicePlay.ops.status` 判断是否已取得规则。pending 时异步等候，ready 后再用 `await NicePlay.ops.report(...)` 记录本次会话的真实动作，disabled 时停止。不要阻塞游戏启动。可玩状态变化时调用 `NicePlay.ops.setPlayable(...)`。queued 仅表示已在本地排队。
 
 棋盘加载完成且玩家能操作时记一次 `board_enter`，前台恢复后真正重进才生成新 `visitId`，关闭普通弹窗不计。只统计已解锁且能放置物品的空格。商品与价格同时可见才记 `offer_view`，同次展示滚动回来不重记。每件商品每次独立展示使用不同 `viewId`。示例的 `visit-` 和 `offer-` 前缀各占 6 位，原始编号最多 122 位。
 
@@ -40,11 +48,11 @@ if NicePlay.ops.status == "ready" {
 - 统一使用同一版本的构建。内部编译使用仓库源码，对外交付采用 XCFramework 和配套的 SwiftPM 或 CocoaPods 清单。
 - 游戏编号与服务地址共同隔离本地身份和缓存。游客可以试玩，默认须先绑定账号才能付款。即使游戏开放游客付款，也建议先绑定，降低重装或换机丢失账号的风险。
 - 切换游戏或环境请重启进程，切号后核对角色、区服和权益。
-- 检查 `NicePlay.initialize` 的返回值。基础统计、Adjust 归因和崩溃诊断分别取得授权。后台按平台发布应用令牌、事件映射与购买收入策略。
+- 检查 `NicePlay.initialize` 的返回值。四项偏好由 SDK 统一管理，具体接入见第 7 节。后台按平台发布应用令牌、事件映射与购买收入策略。
 
 ## 预编译包接入
 
-将 `NicePlaySDK-0.3.9.zip` 解压到新目录，在根目录执行 `shasum -a 256 -c SHA256SUMS`。以下两种方式任选一种，使用同一解压目录内配套的依赖锁。
+将 `NicePlaySDK-0.3.10.zip` 解压到新目录，在根目录执行 `shasum -a 256 -c SHA256SUMS`。以下两种方式任选一种，使用同一解压目录内配套的依赖锁。
 
 - SwiftPM 添加解压根目录的本地包，选择产品 `NicePlaySDK`。保留 `SPM/NicePlaySDK.xcframework`、`SPM/Package.resolved` 和 `Link/Dependencies.swift`。验证示例时在 `Demo` 目录执行 `xcodegen generate --spec project.yml`，打开生成的工程。
 - CocoaPods 在宿主 target 下用 `pod 'NicePlaySDK', :path => '../NicePlayBinary'` 指向解压根目录。按 `Demo/Podfile.example` 合并静态链接和三方依赖设置。验证示例时在全新解压的 `Demo` 目录执行 `xcodegen generate --spec project.cocoapods.yml`、`cp Podfile.example Podfile` 和 `pod install`，打开生成的工作区。
@@ -114,6 +122,8 @@ func application(_ application: UIApplication, didFinishLaunchingWithOptions lau
     var options = NicePlayOptions(baseURL: "https://sdk.example.org", appId: "10001", appKey: "后台里的 appKey")
     options.googleClientID = "xxx.apps.googleusercontent.com"   // 同一个值要加到后台 Google 渠道的客户端 ID 列表
     options.adjustSandbox = true   // 仅测试包。正式包必须设为 false
+    options.language = ""          // 有游戏语言时传其语言标签，如 "zh-Hant" 或 "ja-JP"
+    // options.requireExplicitConsent = true  // 需要明示选择时启用
     return NicePlay.initialize(options, application: application, launchOptions: launchOptions)
 }
 
@@ -125,6 +135,10 @@ func application(_ app: UIApplication, open url: URL, options: [UIApplication.Op
 
 只放 `appKey`，不要把服务端密钥 `serverSecret` 放进客户端。
 
+SDK 按游戏语言、设备首个支持的语言、英语的顺序选择文案。支持简体中文、繁体中文、英语、日语、韩语、阿拉伯语、印尼语、泰语和越南语。可传 BCP 47 标签，也接受下划线写法。中文优先识别 Hans 或 Hant，未指定文字时 TW、HK、MO 使用繁体。
+
+游戏运行中切换语言时调用 `NicePlay.setLanguage("ja-JP")`，清空覆盖用 `NicePlay.setLanguage("")`。设置作用于之后打开的 SDK 界面、公告和请求头，初始化时请重新传入游戏保存的语言。系统和第三方表单由各自提供方处理。语言不改变 `region`、设备地区或适用的协议页。
+
 ### 3. 启动与登录
 
 ```swift
@@ -135,7 +149,7 @@ NicePlay.onBindingsChanged = { user in /* 玩家没变，绑定或解除了第�
 do {
     try await NicePlay.start()          // 拉配置、处理用户协议和必要的 UMP 流程，不主动申请 ATT
     let user = try await NicePlay.login()   // 自动登录；首次启动默认直接以游客进入
-    // 确认当前玩家和协议版本后，再按第 7 节传入其独立选择。
+    // SDK 将在在线登录后恢复本机该玩家的偏好。
 } catch let error as NPError {
     // error.isCancelled：玩家拒绝了隐私政策，停在启动界面，允许再次调用 start
 }
@@ -171,7 +185,7 @@ let order = try await NicePlay.pay.purchase(NPPurchaseRequest(productCode: "coin
 
 **AdMob 应用 ID 可选。** 不接入广告或 UMP 时可以省略 `GADApplicationIdentifier`。应用 ID 应为 `ca-app-pub-` 加 16 位数字、`~` 和 10 位数字。请勿填入含 `/` 的广告单元 ID、未展开的变量或示例 ID。原生 SDK 只检查宿主 Info.plist 中的值，后台下发不能替代。应用 ID 缺失、空白或格式无效时不会启动 Mobile Ads 或请求 UMP，`NicePlay.privacy.canRequestAds` 和广告就绪状态保持为 false，登录和支付仍可使用。保留三方编译依赖，避免宿主其他插件提前启动广告。
 
-后台要求 UMP 时，缺少应用 ID、当次更新失败或不允许请求广告时，广告、基础统计、诊断和 Adjust 都保持关闭。可重新调用 `await NicePlay.privacy.requestConsent()`。后台未要求 UMP 时，无广告应用也可按各自的授权进行基础统计和诊断，Adjust 仍须获得 ATT 授权。
+后台要求 UMP 时，缺少应用 ID、当次更新失败或不允许请求广告时，广告和四项可选采集都暂停。可重新调用 `await NicePlay.privacy.requestConsent()`。后台未要求 UMP 时，无广告应用也可按各自的授权进行基础统计和诊断，Adjust 仍须获得 ATT 授权。
 
 ```swift
 NicePlay.ads.setPassedLevel(level)      // 每过一关调一次，用于新手关卡保护
@@ -206,25 +220,37 @@ let displayed = await NicePlay.ads.showAppOpen(placement: "lobby")
 
 ### 6. 隐私
 
-`start` 先处理用户协议，再处理按地区配置的 UMP。之后即可进入游戏，无需等待 ATT。UMP 的广告请求状态不能代替三项独立授权。
+`start` 先处理用户协议，再处理按地区配置的 UMP。之后即可进入游戏，无需等待 ATT。UMP 表单和 SDK 四项偏好分别提供入口。
 
 - `NicePlay.privacy.isPrivacyOptionsRequired` 为 true 时，在设置界面提供“隐私设置”按钮，调 `await NicePlay.privacy.showPrivacyOptions()`。用了账号中心的话，里面已经有。
 - `openPrivacyPolicy()` 和 `openTerms()` 打开隐私政策与用户协议。`NicePlay.privacy.openSupport()` 优先打开客服页，系统拒绝打开时尝试客服邮箱，两者都不可用时会提示玩家。返回 `true` 仅表示发起打开请求。`openWeb` 仅用于内置网页。
-- 后台提高协议版本号后，SDK 在下次 `start` 时重新征求协议同意。宿主须重新核对并设置三项授权。
+- 后台提高协议版本号后，SDK 在下次 `start` 时重新征求协议同意。已关闭的开关保持关闭，旧版同意不能替代新版明示选择。
 - 后台开了“韩国条款页”时，韩国地区的玩家看到逐项开关的条款页（地区取 `NicePlayOptions.region`，没填用设备地区）。推送两项的结果用 `NicePlay.privacy.pushConsent`、`nightPushConsent` 读取，游戏设置里的开关用 `setPushConsent(_:nightPushConsent:)` 修改。SDK 只记录和同步同意，发不发推送由游戏自己的推送服务按这个结果决定。
 
 ### 7. 授权与 Adjust
 
-按当前游戏、账号、协议版本取得真实选择。每次冷启动、退出、换号和协议升级后重新核对，未选择的用途传 `false`。修改选择时一次提交三项当前值。兼容的两参数 `setConsent(firebase:adjust:)` 会把诊断设为关闭。不要重放未授权期间的事件。
+SDK 按游戏编号、服务地址、玩家 ID 在本机保存偏好。退出、切号或重启后，该玩家再次在线登录会恢复原选择。正式注销会清除相应记录。开关值可用于展示设置，不能据此判断已开始采集。仅在线玩家可以保存。弹窗取消时保持原设置，切号、协议变化、远端撤回或保存失败时请重新读取。
 
 ```swift
-NicePlay.analytics.setConsent(firebase: basicAllowed, adjust: attributionAllowed,
-                              diagnostics: diagnosticsAllowed)
+// 从游戏设置进入与账号中心相同的 SDK 页面
+try await NicePlay.privacy.showPreferences()
+
+// 游戏使用自定义入口时，按玩家刚刚作出的选择更新
+var preferences = NicePlay.privacy.preferences
+preferences.adjust = false
+try NicePlay.privacy.setPreferences(preferences)
+```
+
+诊断开关同时管理 NicePlay 的错误上报和详细日志。详细日志还需后台策略允许。关闭或切号时会清空本机待发队列，旧请求的响应不能恢复已清空的记录。该开关只控制 SDK 自身的行为，宿主自行启用的第三方自动采集仍由宿主管理。
+
+旧版 `NicePlay.analytics.setConsent(firebase:adjust:diagnostics:)` 仍可提交前三项明确选择，兼容的两参入口始终关闭诊断。运营统计有独立的服务端确认状态。请勿在登录时重置开关或补传关闭期间的事件。
+
+```swift
 // 以下调用放在前台单独的用户操作中。不要接在启动或同意表单之后自动执行。
 let allowed = await NicePlay.privacy.requestTrackingAuthorization()
 ```
 
-ATT 只在协议与必要 UMP 完成、归因已单独同意、本次在线配置有效、`attEnabled` 开启、已写有效用途说明且系统未决定时才弹。关闭 `attEnabled` 只关闭 NicePlay 的请求入口。已有宿主或 UMP 负责申请时只留一个入口。拒绝、受限、未决定均不启用普通 Adjust，不读取或绑定 ADID，不提交个人归因和收入。回前台会复核系统状态。正向绑定另传 `attAuthorized: true`，撤回只提交选择和版本，离线失败后按原玩家重试。设备安装号仍通过签名请求头标识本机绑定。
+ATT 只在协议与必要 UMP 完成、归因偏好已开启、本次在线配置有效、`attEnabled` 开启、已写有效用途说明且系统未决定时才弹。关闭 `attEnabled` 只关闭 NicePlay 的请求入口。已有宿主或 UMP 负责申请时只留一个入口。拒绝、受限、未决定均不启用普通 Adjust，不读取或绑定 ADID，不提交个人归因和收入。回前台会复核系统状态。正向绑定另传 `attAuthorized: true`，撤回只提交选择和版本，离线失败后按原玩家重试。设备安装号仍通过签名请求头标识本机绑定。
 
 #### 可选 Firebase 宿主集成
 
@@ -245,12 +271,14 @@ GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED
 ```
 
 2. `NicePlay.initialize` 成功后、任何 Firebase 默认应用配置前，主线程调用一次 `let prepared = NicePlay.prepareFirebaseForStartup()`。返回 `false` 时不要配置 Firebase，核对依赖、启动顺序和默认值。不要在接入前已启用的第三方自动采集上直接叠加本流程。
-3. 完成 `start`、登录，传入三项授权。只有准备成功、当前用户授权基础统计或诊断、适用的地区流程完成时，宿主才首次配置 Firebase 并立即通知 SDK。以下代码要求已导入 `FirebaseCore`。配置完成后修改授权只需调用 `setConsent`。
+3. 完成 `start` 和在线登录。只有准备成功、当前玩家开启基础统计或诊断、适用的地区流程完成时，宿主才首次配置 Firebase 并立即通知 SDK。以下代码要求已导入 `FirebaseCore`。配置完成后 SDK 会按偏好变化更新采集状态。
 
 ```swift
 let privacy = NicePlay.privacy!
 let ready = !NicePlay.initConfig.privacy.consentEnabled || privacy.canRequestAds
-if prepared && ready && privacy.isAgreementAccepted && (basicAllowed || diagnosticsAllowed) {
+let preferences = privacy.preferences
+if prepared && ready && privacy.isAgreementAccepted && NicePlay.currentUser?.offline == false &&
+    (preferences.firebase || preferences.diagnostics) {
     FirebaseApp.configure()
     NicePlay.analytics.firebaseDidConfigure()
 }

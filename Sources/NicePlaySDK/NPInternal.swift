@@ -110,7 +110,8 @@ enum NPDevice {
         }
     }
 
-    static var language: String { Locale.preferredLanguages.first ?? "en" }
+    static let languages = NPLanguage()
+    static var language: String { languages.tag }
 
     static var country: String {
         if #available(iOS 16, *) { return Locale.current.region?.identifier ?? "" }
@@ -119,27 +120,18 @@ enum NPDevice {
 
     static func formatDate(_ millis: Int64) -> String {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: language)
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         return formatter.string(from: Date(timeIntervalSince1970: Double(millis) / 1000))
     }
 }
 
-/// SDK 界面文案，跟随系统语言，没有对应语言时用英文。
+/// 每次展示时解析文案，允许游戏在同一进程中切换语言。
 enum NPStrings {
-    private static let table: [String: String] = {
-        for preferred in Locale.preferredLanguages {
-            let tag = preferred.lowercased()
-            let key: String
-            if tag.hasPrefix("zh") {
-                key = (tag.contains("hant") || tag.contains("-tw") || tag.contains("-hk") || tag.contains("-mo")) ? "zh-Hant" : "zh-Hans"
-            } else {
-                key = String(tag.prefix(2))
-            }
-            if let found = NPStringTable.all[key] { return found }
-        }
-        return NPStringTable.all["en"] ?? [:]
-    }()
+    private static var table: [String: String] {
+        NPStringTable.all[NPDevice.languages.tableKey] ?? [:]
+    }
 
     static func get(_ key: String, _ args: String...) -> String {
         var text = table[key] ?? NPStringTable.all["en"]?[key] ?? key

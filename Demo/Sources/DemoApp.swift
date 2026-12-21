@@ -46,35 +46,14 @@ final class DemoModel: ObservableObject {
     @Published var log = ""
     @Published var user: NPUser?
     @Published var products: [NPProduct] = []
-    @Published var allowFirebase = false { didSet { updateConsent() } }
-    @Published var allowAdjust = false { didSet { updateConsent() } }
-    @Published var allowDiagnostics = false { didSet { updateConsent() } }
-    private var resettingConsent = false
     private var level = 0
-
-    private func updateConsent() {
-        if !resettingConsent {
-            NicePlay.analytics?.setConsent(firebase: allowFirebase, adjust: allowAdjust, diagnostics: allowDiagnostics)
-        }
-    }
-
-    // SDK 已在边界上清除选择，刷新开关时不能把上一位玩家的另一项授权重新传入。
-    private func clearConsentControls() {
-        resettingConsent = true
-        allowFirebase = false
-        allowAdjust = false
-        allowDiagnostics = false
-        resettingConsent = false
-    }
 
     init() {
         NicePlay.onLogin = { [weak self] user in
-            if self?.user?.userId != user.userId { self?.clearConsentControls() }
             self?.user = user
             self?.add("onLogin: \(user.userId.isEmpty ? "(offline guest)" : user.userId) guest=\(user.isGuest) offline=\(user.offline) reason=\(user.loginReason)")
         }
         NicePlay.onLogout = { [weak self] in
-            self?.clearConsentControls()
             self?.user = nil
             self?.add("onLogout")
         }
@@ -106,9 +85,7 @@ final class DemoModel: ObservableObject {
 
     func startAndLogin() {
         run("start + login") {
-            let prior = NicePlay.initConfig.privacy.agreementVersion
             let config = try await NicePlay.start()
-            if prior != config.privacy.agreementVersion { self.clearConsentControls() }
             let user = try await NicePlay.login()
             return "game=\(config.gameName) user=\(user.userId) new=\(user.newUser)"
         }
@@ -155,12 +132,15 @@ struct ContentView: View {
                 VStack(spacing: 10) {
                     Text(model.user.map { "Player: \($0.userId.isEmpty ? "offline guest" : $0.userId)" } ?? "Not signed in").font(.headline)
                     Group {
-                        Toggle("Allow Firebase statistics", isOn: $model.allowFirebase).disabled(model.user?.offline != false)
-                        Toggle("Allow Adjust attribution", isOn: $model.allowAdjust).disabled(model.user?.offline != false)
-                        Toggle("Allow crash diagnostics", isOn: $model.allowDiagnostics).disabled(model.user?.offline != false)
+                        Button("Privacy preferences") {
+                            model.run("preferences") {
+                                try await NicePlay.privacy.showPreferences()
+                                return "closed"
+                            }
+                        }.disabled(model.user?.offline != false)
                         Button("Request tracking for attribution") {
                             Task { model.add("Tracking authorized: \(await NicePlay.privacy.requestTrackingAuthorization())") }
-                        }.disabled(!model.allowAdjust || model.user?.offline != false)
+                        }.disabled(model.user?.offline != false)
                         Button("Start + Login") { model.startAndLogin() }
                         Button("Choose login method") { model.run("showLogin") { "user=\(try await NicePlay.showLogin().userId)" } }
                         Button("Account center") { NicePlay.showAccountCenter() }

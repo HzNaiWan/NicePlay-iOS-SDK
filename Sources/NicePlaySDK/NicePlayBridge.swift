@@ -24,7 +24,7 @@ public enum NicePlayBridge {
     }
 
     /// 初始化，对应 `NicePlay.initialize`。`optionsJson` 的字段：baseUrl、appId、appKey（必填），
-    /// adjustSandbox、googleClientId、autoGuestLogin、debug、region（可选）。
+    /// adjustSandbox、googleClientId、autoGuestLogin、debug、region、language、requireExplicitConsent（可选）。
     public static func initialize(optionsJson: String) {
         let json = parse(optionsJson)
         var options = NicePlayOptions(baseURL: json["baseUrl"] as? String ?? "", appId: text(json["appId"]), appKey: json["appKey"] as? String ?? "")
@@ -33,6 +33,8 @@ public enum NicePlayBridge {
         options.autoGuestLogin = json["autoGuestLogin"] as? Bool ?? true
         options.debug = json["debug"] as? Bool ?? false
         options.region = json["region"] as? String ?? ""
+        options.language = json["language"] as? String ?? ""
+        options.requireExplicitConsent = NPAdjustPolicy.boolean(json["requireExplicitConsent"]) ?? (json["requireExplicitConsent"] != nil)
         active = NicePlay.initialize(options)
         guard active else { return }
         NicePlay.onLogin = { user in onEvent?("login", string(userJSON(user))) }
@@ -68,6 +70,10 @@ public enum NicePlayBridge {
         case "pay.hasEntitlement": return string(["value": NicePlay.pay?.hasEntitlement(args["productCode"] as? String ?? "") ?? false])
         case "privacy.isPrivacyOptionsRequired": return string(["value": NicePlay.privacy?.isPrivacyOptionsRequired ?? false])
         case "privacy.canRequestAds": return string(["value": NicePlay.privacy?.canRequestAds ?? false])
+        case "privacy.preferences":
+            let value = NicePlay.privacy.preferences
+            return string(["firebase": value.firebase, "adjust": value.adjust,
+                           "diagnostics": value.diagnostics, "ops": value.ops])
         case "privacy.consents":
             var result: [String: Any] = ["agreementAccepted": NicePlay.privacy?.isAgreementAccepted ?? false]
             if let push = NicePlay.privacy?.pushConsent { result["pushConsent"] = push }
@@ -81,12 +87,13 @@ public enum NicePlayBridge {
     public static func invoke(requestId id: Int32, method: String, argsJson: String?) {
         let args = parse(argsJson)
         let reply = onResult
-        let opsCall = method.hasPrefix("ops.")
-        let owner = opsCall ? NicePlay.currentUser?.token : nil
+        let playerCall = method.hasPrefix("ops.") || method == "analytics.setConsent" ||
+            method == "privacy.setPreferences" || method == "privacy.showPreferences"
+        let owner = playerCall ? NicePlay.currentUser?.token : nil
         Task { @MainActor in
             do {
                 guard active, NicePlay.pay != nil else { throw NPError(NPErrorCode.notInitialized, "Call init with valid options first, restart to switch games") }
-                if opsCall && owner != NicePlay.currentUser?.token {
+                if playerCall && owner != NicePlay.currentUser?.token {
                     throw NPError(NPErrorCode.notLoggedIn, "Session changed")
                 }
                 let result = try await dispatch(method, args)
@@ -107,6 +114,12 @@ public enum NicePlayBridge {
             return value
         }
         switch method {
+        case "setLanguage":
+            guard let language = args["language"] as? String else {
+                throw NPError(NPErrorCode.badRequest, "setLanguage: expected language string")
+            }
+            NicePlay.setLanguage(language)
+            return [:]
         case "start": return configJSON(try await NicePlay.start())
         case "login": return userJSON(try await NicePlay.login())
         case "showLogin": return userJSON(try await NicePlay.showLogin())
@@ -175,6 +188,15 @@ public enum NicePlayBridge {
             return ["verified": status.verified, "rewardItem": status.rewardItem, "rewardAmount": status.rewardAmount, "transactionId": status.transactionId]
         case "ads.showInterstitial": return ["value": await NicePlay.ads.showInterstitial(placement: args["placement"] as? String ?? "")]
 
+        case "privacy.setPreferences":
+            guard let value = NPPrivacyPreferences(arguments: args) else {
+                throw NPError(NPErrorCode.badRequest, "privacy.setPreferences: expected four boolean preferences")
+            }
+            try NicePlay.privacy.setPreferences(value)
+            return [:]
+        case "privacy.showPreferences":
+            try await NicePlay.privacy.showPreferences()
+            return [:]
         case "privacy.requestConsent":
             await NicePlay.privacy.requestConsent()
             return ["value": NicePlay.privacy.canRequestAds]

@@ -36,7 +36,7 @@ public enum NicePlay {
     private static var started = false
     private static var observers: [NSObjectProtocol] = []
 
-    /// 独立的运营埋点。玩家明确选择后调用 setConsent，进入可玩状态后调用 setPlayable。
+    /// 独立的运营埋点。偏好由 privacy 统一管理，进入可玩状态后调用 setPlayable。
     public private(set) static var ops: NPOps!
     /// 支付
     public private(set) static var pay: NPPay!
@@ -64,6 +64,19 @@ public enum NicePlay {
     /// 当前登录的玩家，未登录为 nil。
     public static var currentUser: NPUser? { initialized ? session.currentUser : nil }
 
+    /// 等待完整会话交付后才可读取或修改玩家偏好，避免切号过程中新身份使用旧开关。
+    static var preferenceUser: NPUser? {
+        guard let user = currentUser, featuresReady, !user.offline, !user.userId.isEmpty,
+              ops.matches(playerId: user.userId, token: user.token) else { return nil }
+        return user
+    }
+
+    private static func restorePreferences() {
+        guard preferenceUser != nil else { return }
+        ops.applyPreferenceDefaults(requireExplicitConsent: options.requireExplicitConsent)
+        analytics.restorePreferences()
+    }
+
     /// 设备上的游客标识。离线游客还没有玩家 ID 时，游戏可以用它作为本地存档的键。
     public static var guestId: String { initialized ? session.guestId : "" }
 
@@ -72,6 +85,11 @@ public enum NicePlay {
     @discardableResult
     public static func prepareFirebaseForStartup() -> Bool {
         initialized && analytics.prepareFirebase()
+    }
+
+    /// 切换后续 SDK 界面、公告和接口请求的语言。空字符串恢复跟随设备。
+    public static func setLanguage(_ language: String) {
+        NPDevice.languages.setLanguage(language)
     }
 
     /// 同一游戏和服务重复初始化返回 true。无效配置或试图热切换游戏、服务会返回 false，切换需重启应用。
@@ -90,13 +108,14 @@ public enum NicePlay {
         }
         storageScope = scope
         self.options = options
+        NPDevice.languages.setLanguage(options.language)
         NPLog.debug = options.debug
         let store = NPDeviceStore(scope: scope)
         self.store = store
         var config = NPConfig(baseURL: options.baseURL, appId: options.appId, appKey: options.appKey)
         config.country = NPDevice.country
         config.language = NPDevice.language
-        let client = NPClient(config: config)
+        let client = NPClient(config: config, languages: NPDevice.languages)
         // 上报日志的几个接口自己不打印，免得刷屏、也免得上传日志又产生新日志
         client.logger = { line in if !line.contains("/log/") { NPLog.i(line) } }
         NPLog.i("init: sdk \(config.sdkVersion), appId \(options.appId), server \(options.baseURL), bundle \(Bundle.main.bundleIdentifier ?? ""), debug \(options.debug)")
@@ -108,6 +127,8 @@ public enum NicePlay {
         errors = NPErrorReporter(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
         let uploader = NPLogUploader(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
         logUploader = uploader
+        errors.setDiagnosticsOwner(nil)
+        uploader.setDiagnosticsOwner(nil)
         NPLog.sink = { level, message in uploader.add(level: level, message: message) }
         adPolicy = NPAdPolicy(store: store)
         let agreement = NPAgreement(store: store)
@@ -116,6 +137,7 @@ public enum NicePlay {
         analytics = NPAnalytics(options: options, api: api, store: store, cachedPlayer: session.cachedUser()?.userId)
         privacy = NPPrivacy(agreement: agreement, debug: options.debug) { options.region.isEmpty ? NPDevice.country : options.region }
         ops = NPOps(client: client, store: store, agreementVersion: { initConfig.privacy.agreementVersion },
+                    allowsCollection: { privacy.policy(firebase: true, adjust: false).firebase },
                     privacy: { featuresReady })
         privacy.onConsentChanged = { applyPermissions(resetAds: true) }
         analytics.onConsentChanged = { applyPermissions() }
@@ -138,8 +160,8 @@ public enum NicePlay {
                     currentUser: { session.currentUser },
                     guestPayEnabled: { initConfig.appId == options.appId && initConfig.privacy.guestPayEnabled },
                     onGuestPayBlocked: { presenter in Task { await promptBindForPay(from: presenter) } })
-        client.onSessionRejected = { error in
-            Task { @MainActor in onSessionRejected(error) }
+        session.observeSessionRejection { error, rejected in
+            Task { @MainActor in onSessionRejected(error, rejected: rejected) }
         }
         // 上次的配置先用着，联网拿到新的再替换
         if let cached = scope.cachedConfig(store.string(keyInit)) { applyConfig(cached, online: false) }
@@ -239,14 +261,19 @@ public enum NicePlay {
         }
         started = true
         ops.privacyChanged()
+        restorePreferences()
         ops.setForeground(UIApplication.shared.applicationState == .active)
         applyPermissions()
-        if result != nil { Task { await refreshLogPolicy() } }
     }
 
     private static func applyPermissions(resetAds: Bool = false) {
         let policy = privacy.policy(firebase: analytics.firebaseConsent, adjust: analytics.adjustConsent,
                                     diagnostics: analytics.diagnosticsConsent)
+        let diagnosticsOwner = policy.diagnostics ? preferenceUser?.token : nil
+        errors.setDiagnosticsOwner(diagnosticsOwner)
+        if logUploader.setDiagnosticsOwner(diagnosticsOwner), diagnosticsOwner != nil {
+            Task { await refreshLogPolicy() }
+        }
         analytics.apply(policy, userId: session.currentUser?.offline == false ? session.currentUser?.userId : nil)
         let tracking = privacy.isTrackingAuthorized
         let withdrawn = (previousAnalytics.firebase && !policy.firebase) || (previousAnalytics.adjust && !policy.adjust)
@@ -406,7 +433,10 @@ public enum NicePlay {
         try checkInit()
         let owner = session.currentUser?.userId
         let result = try await session.deleteAccount()
-        if let owner { ops.accountDeleted(playerId: owner) }
+        if let owner, result.deleted {
+            ops.accountDeleted(playerId: owner)
+            analytics.accountDeleted(playerId: owner)
+        }
         afterLogout()
         return result
     }
@@ -494,6 +524,15 @@ public enum NicePlay {
             })
         }
         var more: [NPPassportController.Row] = []
+        if preferenceUser != nil {
+            more.append(.init(icon: "settings", title: NPStrings.get("data_preferences")) {
+                Task {
+                    guard preferenceUser?.token == user.token else { return }
+                    do { try await privacy.showPreferences(from: presenter) }
+                    catch { NPToast.show(NPStrings.get("data_save_failed")) }
+                }
+            })
+        }
         if privacy.isPrivacyOptionsRequired {
             more.append(.init(icon: "settings", title: NPStrings.get("privacy_settings")) { Task { await privacy.showPrivacyOptions(from: presenter) } })
         }
@@ -545,6 +584,7 @@ public enum NicePlay {
     private static func finishLogin(_ user: NPUser, from presenter: UIViewController?, interactive: Bool) async -> NPUser {
         guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return user }
         qr.reset()
+        privacy.closePreferences()
         analytics.selectPlayer(user.userId)
         var result = user
         if user.isDeletionPending && !user.offline && interactive && (presenter ?? NPDialogs.topViewController()) != nil {
@@ -572,15 +612,13 @@ public enum NicePlay {
         if !user.userId.isEmpty { lastUserId = user.userId }
         guard session.currentUser?.userId == user.userId, session.currentUser?.token == user.token else { return }
         ops.session(playerId: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
+        restorePreferences()
+        applyPermissions()
         analytics.runtime.changeSession(user: user.offline ? nil : user.userId, token: user.offline ? nil : user.token)
         if !user.offline {
             pay.onSessionReady()
             syncConsent()
-            Task {
-                await roles.flush()
-                // 后台可能是按玩家点名的，登录后才知道是谁
-                await refreshLogPolicy()
-            }
+            Task { await roles.flush() }
             if user.loginReason != NPLoginReason.resync || user.newUser {
                 let params = ["method": user.authType, "reason": user.loginReason]
                 if user.newUser { analytics.builtin(NPEvents.register, params) }
@@ -604,6 +642,7 @@ public enum NicePlay {
     }
 
     private static func afterLogout() {
+        privacy.closePreferences()
         ops.session(playerId: nil, token: nil)
         features.reset()
         qr.reset()
@@ -620,9 +659,13 @@ public enum NicePlay {
     }
 
     /// 任意接口发现令牌失效、账号被封或已注销。
-    private static func onSessionRejected(_ error: NPError) {
-        guard session.currentUser != nil else { return }
-        session.onTokenInvalid()
+    private static func onSessionRejected(_ error: NPError, rejected: NPUser) {
+        if let current = session.currentUser, current.userId == rejected.userId, current.token != rejected.token { return }
+        if error.code == NPErrorCode.serverAccountDeleted {
+            ops.accountDeleted(playerId: rejected.userId)
+            analytics.accountDeleted(playerId: rejected.userId)
+        }
+        guard session.onTokenInvalid(ifMatching: rejected) else { return }
         NPLog.w("Session rejected by server: \(error.code) \(error.message)")
         afterLogout()
     }

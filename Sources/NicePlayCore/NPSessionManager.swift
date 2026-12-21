@@ -150,6 +150,19 @@ public final class NPSessionManager: @unchecked Sendable {
         return save(user.with(binds: try await api.cancelDeleteAccount(), deleteAt: 0))
     }
 
+    /// 在切换到主线程前捕获被拒绝的玩家。自动登录失败时当前玩家可能仍只在缓存中。
+    public func observeSessionRejection(_ handler: @escaping (NPError, NPUser) -> Void) {
+        api.client.onRejectedToken = { [weak self] error, token in
+            guard let self, let rejected = self.currentUser ?? self.cachedUser(), rejected.token == token else { return }
+            handler(error, rejected)
+        }
+    }
+
+    /// 切号或同账号令牌刷新后，旧响应不能清除新会话。
+    public func onTokenInvalid(ifMatching rejected: NPUser) -> Bool {
+        clear(ifMatching: rejected)
+    }
+
     /// 服务器告知令牌失效（任意接口返回 2101 等）时调用，清掉本地登录状态。
     public func onTokenInvalid() { clear() }
 
@@ -161,11 +174,13 @@ public final class NPSessionManager: @unchecked Sendable {
 
     private func save(_ loggedIn: NPUser) -> NPUser {
         let user = markSwitch(loggedIn)
+        lock.lock(); defer { lock.unlock() }
         if let data = try? JSONSerialization.data(withJSONObject: user.toJSON()) {
             store.set(NPSessionManager.keyUser, String(decoding: data, as: UTF8.self))
         }
         api.client.token = user.token
-        return setCurrent(user)
+        _currentUser = user
+        return user
     }
 
     @discardableResult
@@ -182,9 +197,16 @@ public final class NPSessionManager: @unchecked Sendable {
         return user
     }
 
-    private func clear() {
+    @discardableResult
+    private func clear(ifMatching rejected: NPUser? = nil) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let rejected {
+            guard _currentUser?.userId == rejected.userId, _currentUser?.token == rejected.token,
+                  api.client.token == rejected.token else { return false }
+        }
         store.set(NPSessionManager.keyUser, nil)
         api.client.token = nil
-        lock.lock(); _currentUser = nil; lock.unlock()
+        _currentUser = nil
+        return true
     }
 }
