@@ -39,6 +39,8 @@ public enum NPErrorCode {
     public static let busy = -9
     /// 调用时传的参数不对
     public static let badRequest = -10
+    /// 服务端明确拒绝当前用途证据，等待重新取得在线策略。
+    public static let purposePolicyChanged = -11
 
     public static let serverTimestamp = 2003
     public static let serverTokenInvalid = 2101

@@ -164,7 +164,7 @@ final class AdjustTests: XCTestCase {
 
     func testReportsUseSignedIOSSessionAndRevokeWithoutAnIdentifier() async throws {
         let transport = FakeTransport()
-        transport.ok("/analytics/adjust", "{}")
+        transport.ok("/analytics/adjust", "true")
         let api = newAPI(transport)
         api.client.token = "session-A"
         try await api.reportAdjust(version: 3, consent: true, adid: adid, labels: ["network": "Organic", "token": "bad"], expectedToken: "session-A", trackingAuthorized: true)
@@ -201,7 +201,7 @@ final class AdjustTests: XCTestCase {
 
     func testMissingOrDeniedATTAndWithdrawalsNeverSendIdentifiers() async throws {
         let transport = FakeTransport()
-        transport.ok("/analytics/adjust", "{}")
+        transport.ok("/analytics/adjust", "true")
         let api = newAPI(transport)
         api.client.token = "session-A"
         let fields = ["network": "Organic", "tracker": "campaign"]
@@ -228,7 +228,7 @@ final class AdjustTests: XCTestCase {
         }
         XCTAssertEqual(failure?.code, NPErrorCode.serverTimestamp)
         XCTAssertEqual(transport.requests.count, 1)
-        transport.ok("/analytics/adjust", "{}")
+        transport.ok("/analytics/adjust", "true")
         try await api.reportAdjust(version: 3, consent: false, adid: nil, labels: [:], expectedToken: "session-A")
         let withdrawal = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(transport.requests.last?.body)) as? JSON)
         XCTAssertEqual(Set(withdrawal.keys), ["version", "consent"])

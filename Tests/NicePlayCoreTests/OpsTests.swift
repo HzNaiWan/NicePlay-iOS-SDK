@@ -15,6 +15,12 @@ private func receipts(_ request: NPHTTPRequest, status: [String] = []) -> NPHTTP
     return NPHTTPResponse(status: 200, body: try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["results": rows]] as JSON))
 }
 
+private func opsPolicy(_ mode: String = "DEFAULT_ON", version: Int = 7) -> NPPurposePolicy {
+    NPPurposePolicy(online: ["version": version, "ttlSeconds": 3_600, "region": "HK",
+                             "firebase": "ASK", "adjust": "ASK", "diagnostics": "ASK", "ops": mode],
+                    requireExplicitConsent: false)!
+}
+
 private final class OpsConsent {
     var agreed = true
     var version = 1
@@ -43,8 +49,10 @@ private final class OpsConsent {
 
     func make(_ transport: NPTransport? = nil) -> NPOps {
         let agreement = consent
-        return NPOps(client: client, store: store, directory: root, upload: transport ?? uploads, automatic: false,
-                     agreementVersion: { agreement.version }, privacy: { agreement.agreed })
+        let ops = NPOps(client: client, store: store, directory: root, upload: transport ?? uploads, automatic: false,
+                        agreementVersion: { agreement.version }, privacy: { agreement.agreed })
+        ops.applyPurposePolicy(opsPolicy())
+        return ops
     }
 
     func ticket(player: String = "101", epoch: Int = 33, version: Int = 5, env: String = "SANDBOX",
@@ -100,6 +108,143 @@ private actor SuspendedUpload: NPTransport {
 }
 
 final class OpsTests: XCTestCase {
+    @MainActor func testPurposePolicyRequiresOnlineServerAndKeepsPreviousChoiceOnPause() async throws {
+        let f = Fixture()
+        f.ops.applyPurposePolicy(nil)
+        f.ops.session(playerId: "101", token: f.client.token)
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertEqual(f.ops.consentStatus, "policy_required")
+        XCTAssertFalse(f.ops.setConsent(true))
+        await f.ops.process()
+        XCTAssertTrue(f.signed.requests.isEmpty)
+        f.ops.applyPurposePolicy(opsPolicy("DEFAULT_ON"))
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        f.signed.ok("/ops/default-consent", #"{"granted":true,"synced":true}"#)
+        await f.ops.process()
+        XCTAssertEqual(f.ops.status, "ready")
+        XCTAssertEqual(body(f.signed.requests[0])["choiceSource"] as? String, "DEFAULT")
+        XCTAssertEqual(body(f.signed.requests[0])["purposeVersion"] as? Int, 7)
+        XCTAssertEqual(body(f.signed.requests[0])["agreementVersion"] as? Int, 1)
+        XCTAssertEqual(body(f.signed.requests[1])["choiceSource"] as? String, "DEFAULT")
+        f.ops.applyPurposePolicy(opsPolicy("ASK", version: 8))
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertTrue(f.ops.needsDecision)
+        XCTAssertFalse(f.ops.selection)
+        XCTAssertFalse(f.ops.allowsCheckout(playerId: "101"))
+        await f.ops.process()
+        XCTAssertEqual(f.signed.requests.count, 2)
+        XCTAssertTrue(f.ops.setConsent(true))
+        await f.ops.process()
+        XCTAssertEqual(body(f.signed.requests[2])["choiceSource"] as? String, "EXPLICIT")
+        XCTAssertEqual(body(f.signed.requests[2])["purposeVersion"] as? Int, 8)
+        XCTAssertEqual(f.ops.status, "ready")
+        f.ops.applyPurposePolicy(opsPolicy("OFF", version: 9))
+        await f.ops.process()
+        XCTAssertTrue(f.ops.selection)
+        XCTAssertEqual(f.ops.status, "disabled")
+        XCTAssertEqual(f.signed.requests.count, 4)
+        f.ops.applyPurposePolicy(opsPolicy("ASK", version: 8))
+        await f.ops.process()
+        XCTAssertFalse(f.ops.needsDecision)
+        XCTAssertEqual(f.ops.status, "ready")
+        XCTAssertEqual(f.signed.requests.count, 5)
+        f.ops.applyPurposePolicy(opsPolicy("ASK", version: 10))
+        XCTAssertTrue(f.ops.needsDecision)
+        XCTAssertFalse(f.ops.selection)
+        XCTAssertEqual(f.ops.status, "disabled")
+        XCTAssertTrue(f.ops.setConsent(true))
+        await f.ops.process()
+        XCTAssertEqual(f.ops.status, "ready")
+        XCTAssertEqual(body(f.signed.requests[5])["purposeVersion"] as? Int, 10)
+        f.ops.applyPurposePolicy(nil)
+        XCTAssertTrue(f.ops.setConsent(false))
+        f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
+        await f.ops.process()
+        let withdrawal = body(try XCTUnwrap(f.signed.requests.last))
+        XCTAssertEqual(withdrawal["choiceSource"] as? String, "WITHDRAWN")
+        XCTAssertNil(withdrawal["purposeVersion"])
+        f.ops.applyPurposePolicy(opsPolicy("DEFAULT_ON"))
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        XCTAssertEqual(f.ops.consentStatus, "revoked")
+    }
+
+    @MainActor func testDisabledIsNotWithdrawalAndTransientFailuresBackOff() async {
+        for reason in ["GAME_DISABLED", "SERVICE_DISABLED", "POLICY_STALE", "POLICY_REQUIRED"] {
+            let f = Fixture()
+            f.ops.session(playerId: "101", token: f.client.token)
+            f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+            f.signed.ok("/ops/default-consent", "{\"enabled\":false,\"reason\":\"\(reason)\"}")
+            await f.ops.process()
+            XCTAssertEqual(f.ops.consentStatus, reason.hasPrefix("POLICY") ? "policy_required" : "disabled")
+            XCTAssertTrue(f.ops.selection)
+            XCTAssertEqual(f.ops.status, "disabled")
+            f.clock.advance(seconds: 30)
+            await f.ops.process(force: true)
+            XCTAssertEqual(f.signed.requests.count, 1)
+            f.clock.advance(seconds: 320)
+            f.ticket()
+            f.signed.ok("/ops/default-consent", #"{"granted":true,"synced":true}"#)
+            await f.ops.process(force: true)
+            XCTAssertEqual(f.ops.status, "ready")
+            XCTAssertFalse(f.signed.requests.contains { $0.url.hasSuffix("/ops/consent") })
+        }
+        let f = Fixture()
+        f.ops.session(playerId: "101", token: f.client.token)
+        f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
+        f.signed.offline = true
+        await f.ops.process()
+        await f.ops.process(force: true)
+        f.clock.advance(seconds: 1)
+        await f.ops.process()
+        XCTAssertEqual(f.signed.requests.count, 1)
+        f.clock.advance(seconds: 2)
+        await f.ops.process()
+        XCTAssertEqual(f.signed.requests.count, 2)
+        XCTAssertEqual(f.ops.consentStatus, "grant_pending")
+        XCTAssertTrue(f.signed.requests.allSatisfy { $0.url.hasSuffix("/ops/default-consent") })
+    }
+
+    @MainActor func testStalePolicyTriggersOneRefreshWhileDisabledAndLegacyDefaultsUseSafeEndpoint() async throws {
+        let f = Fixture()
+        let key = "np.ops." + NPSigner.sha256Hex(Data("10001\nhttp://localhost:1\n101".utf8))
+        f.store.set(key, #"{"granted":true,"pending":true,"decided":false,"agreement":1,"file":"4D18283E-2370-46FF-8BE7-1D05D54D6692"}"#)
+        f.ops.session(playerId: "101", token: f.client.token)
+        var refreshes = 0
+        f.ops.onPolicyStale = { refreshes += 1 }
+        f.signed.ok("/ops/default-consent", #"{"enabled":false,"reason":"POLICY_STALE"}"#)
+        await f.ops.process()
+        await f.ops.process(force: true)
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(f.ops.consentStatus, "policy_required")
+        XCTAssertEqual(f.signed.requests.count, 1)
+        let request = try XCTUnwrap(f.signed.requests.first)
+        XCTAssertTrue(request.url.hasSuffix("/ops/default-consent"))
+        XCTAssertEqual(body(request)["choiceSource"] as? String, "DEFAULT")
+    }
+
+    @MainActor func testPendingManualGrantCannotResurrectRemoteWithdrawal() async throws {
+        for reason in ["WITHDRAWN", "UNCONFIRMED"] {
+            let f = Fixture()
+            f.ops.session(playerId: "101", token: f.client.token)
+            XCTAssertTrue(f.ops.setConsent(true))
+            let restored = f.make()
+            restored.session(playerId: "101", token: f.client.token)
+            f.signed.ok("/ops/default-consent", "{\"enabled\":false,\"reason\":\"\(reason)\"}")
+            await restored.process()
+            XCTAssertEqual(restored.consentStatus, "reconfirmation_required")
+            XCTAssertTrue(restored.needsDecision)
+            XCTAssertFalse(restored.selection)
+            XCTAssertEqual(body(try XCTUnwrap(f.signed.requests.first))["choiceSource"] as? String, "RECHECK")
+            XCTAssertEqual(f.signed.requests.count, 1)
+            restored.applyPreferenceDefaults(requireExplicitConsent: false)
+            await restored.process()
+            XCTAssertEqual(f.signed.requests.count, 1)
+            XCTAssertTrue(restored.setConsent(true))
+            await restored.process()
+            XCTAssertEqual(restored.status, "ready")
+        }
+    }
+
     @MainActor func testImplicitOpsGrantNeedsOnlinePlayerStartupAndPlatformConfirmation() async throws {
         let f = Fixture()
         f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
@@ -123,10 +268,15 @@ final class OpsTests: XCTestCase {
         XCTAssertEqual(f.ops.status, "ready")
         XCTAssertTrue(f.ops.allowsCheckout(playerId: "101"))
         f.ops.applyPreferenceDefaults(requireExplicitConsent: true)
-        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        XCTAssertEqual(f.ops.consentStatus, "policy_required")
+        XCTAssertTrue(f.ops.needsDecision)
         XCTAssertFalse(f.ops.allowsCheckout(playerId: "101"))
         f.ops.applyPreferenceDefaults(requireExplicitConsent: false)
-        XCTAssertEqual(f.ops.consentStatus, "revoke_pending")
+        XCTAssertEqual(f.ops.consentStatus, "granted")
+        XCTAssertFalse(f.ops.allowsCheckout(playerId: "101"))
+        await f.ops.process()
+        XCTAssertTrue(f.ops.allowsCheckout(playerId: "101"))
+        XCTAssertFalse(f.signed.requests.contains { $0.url.hasSuffix("/ops/consent") })
     }
 
     @MainActor func testDefaultCannotOverrideRemoteWithdrawalOrRetryAsManualGrant() async {
@@ -143,15 +293,18 @@ final class OpsTests: XCTestCase {
             restored.applyPreferenceDefaults(requireExplicitConsent: manual)
             // 旧服务无默认接口，不能退回到有覆盖能力的手动授权接口。
             await restored.process()
-            XCTAssertEqual(restored.consentStatus, "grant_pending")
+            XCTAssertEqual(restored.consentStatus, "incompatible")
             f.clock.advance(seconds: 10)
+            await restored.process(force: true)
+            XCTAssertEqual(f.signed.requests.count, 1)
+            f.clock.advance(seconds: 1_000)
             f.signed.ok("/ops/default-consent", #"{"granted":false,"synced":true}"#)
             await restored.process()
-            XCTAssertEqual(restored.consentStatus, "revoked")
+            XCTAssertEqual(restored.consentStatus, manual ? "reconfirmation_required" : "revoked")
             restored.session(playerId: nil, token: nil)
             restored.session(playerId: "101", token: f.client.token)
             restored.applyPreferenceDefaults(requireExplicitConsent: false)
-            XCTAssertEqual(restored.consentStatus, "revoked")
+            XCTAssertEqual(restored.consentStatus, manual ? "reconfirmation_required" : "revoked")
             XCTAssertEqual(f.signed.requests.count, 2)
             XCTAssertTrue(f.signed.requests.allSatisfy { $0.url.hasSuffix("/ops/default-consent") })
             XCTAssertTrue(restored.setConsent(true))
@@ -166,6 +319,7 @@ final class OpsTests: XCTestCase {
         var allowed = false
         let ops = NPOps(client: f.client, store: f.store, directory: f.root, upload: f.uploads, automatic: false,
                         allowsCollection: { allowed }, privacy: { true })
+        ops.applyPurposePolicy(opsPolicy())
         ops.session(playerId: "101", token: f.client.token)
         ops.applyPreferenceDefaults(requireExplicitConsent: false)
         await ops.process()
@@ -213,6 +367,7 @@ final class OpsTests: XCTestCase {
         XCTAssertEqual(blocked, "disabled")
         f.signed.ok("/ops/consent", #"{"granted":false,"synced":true}"#)
         await f.ops.process()
+        XCTAssertEqual(body(f.signed.requests.last!)["choiceSource"] as? String, "WITHDRAWN")
         f.ops = f.make()
         f.ops.session(playerId: "101", token: f.client.token)
         XCTAssertEqual(f.ops.consentStatus, "revoked")
@@ -352,7 +507,9 @@ final class OpsTests: XCTestCase {
         await f.ops.process(force: true)
         XCTAssertEqual(f.uploads.requests.count, 2)
         let post = try XCTUnwrap(f.uploads.requests.last)
-        XCTAssertEqual(post.headers, ["Authorization": "Bearer fixture-ticket", "Content-Type": "application/json"])
+        let trace = try XCTUnwrap(post.headers["X-Trace-Id"])
+        XCTAssertTrue(NPRequestTrace.valid(trace))
+        XCTAssertEqual(post.headers, ["Authorization": "Bearer fixture-ticket", "Content-Type": "application/json", "X-Trace-Id": trace])
         XCTAssertEqual(events(post).first?.str("eventName"), "daily_active")
         XCTAssertEqual(events(post).first?["eventTime"] as? Int64, f.clock.time)
         let restarted = f.make()

@@ -51,10 +51,12 @@ final class DemoModel: ObservableObject {
     init() {
         NicePlay.onLogin = { [weak self] user in
             self?.user = user
-            self?.add("onLogin: \(user.userId.isEmpty ? "(offline guest)" : user.userId) guest=\(user.isGuest) offline=\(user.offline) reason=\(user.loginReason)")
+            self?.products = []
+            self?.add("onLogin guest=\(user.isGuest) offline=\(user.offline) reason=\(user.loginReason)")
         }
         NicePlay.onLogout = { [weak self] in
             self?.user = nil
+            self?.products = []
             self?.add("onLogout")
         }
         NicePlay.onBindingsChanged = { [weak self] user in
@@ -62,7 +64,7 @@ final class DemoModel: ObservableObject {
             self?.add("onBindingsChanged: binds=\(user.binds.map { $0.authType })")
         }
         // 初始化之后才有 analytics、ads，这里等界面出现时已经初始化过了
-        NicePlay.analytics?.onEvent = { [weak self] name, params in self?.add("event \(name) \(params)") }
+        NicePlay.analytics?.onEvent = { [weak self] name, _ in self?.add("event \(name)") }
         NicePlay.ads?.onAdEvent = { [weak self] event in self?.add("ad \(event.format) \(event.event) \(event.placement)") }
     }
 
@@ -76,18 +78,24 @@ final class DemoModel: ObservableObject {
             do {
                 add("\(name): \(try await work())")
             } catch let error as NPError {
-                add("\(name) failed: \(error.code) \(error.message)")
+                add("\(name) failed code=\(error.code)")
+                showSupport()
             } catch {
-                add("\(name) failed: \(error)")
+                add("\(name) failed")
             }
         }
+    }
+
+    func showSupport() {
+        guard let item = NicePlay.latestSupport else { return }
+        add("\(item.stage) \(item.code) • \(item.traceId) • prices \(item.priced)/\(item.requested)")
     }
 
     func startAndLogin() {
         run("start + login") {
             let config = try await NicePlay.start()
             let user = try await NicePlay.login()
-            return "game=\(config.gameName) user=\(user.userId) new=\(user.newUser)"
+            return "game=\(config.gameName) new=\(user.newUser)"
         }
     }
 
@@ -95,6 +103,7 @@ final class DemoModel: ObservableObject {
         run("products") {
             let list = try await NicePlay.pay.queryProducts()
             self.products = list
+            self.showSupport()
             return list.map { "\($0.productCode) \($0.localizedPrice.isEmpty ? "(not on App Store)" : $0.localizedPrice)" }.joined(separator: ", ")
         }
     }
@@ -103,8 +112,8 @@ final class DemoModel: ObservableObject {
         run("buy \(product.productCode)") {
             let order = try await NicePlay.pay.purchase(NPPurchaseRequest(productCode: product.productCode, roleId: "demo-role", cpOrderId: UUID().uuidString))
             // Demo 没有库存。实际接入时需按 orderId 幂等持久化权益后再调用 confirmDelivered。
-            if order.needClientDeliver { return "order \(order.orderId) paid, awaiting client delivery" }
-            return "order \(order.orderId) paid, sandbox=\(order.sandbox)"
+            if order.needClientDeliver { return "Order paid, awaiting client delivery" }
+            return "Order paid, sandbox=\(order.sandbox)"
         }
     }
 
@@ -142,16 +151,25 @@ struct ContentView: View {
                             Task { model.add("Tracking authorized: \(await NicePlay.privacy.requestTrackingAuthorization())") }
                         }.disabled(model.user?.offline != false)
                         Button("Start + Login") { model.startAndLogin() }
-                        Button("Choose login method") { model.run("showLogin") { "user=\(try await NicePlay.showLogin().userId)" } }
+                        Button("Choose login method") { model.run("showLogin") { _ = try await NicePlay.showLogin(); return "Signed in" } }
                         Button("Account center") { NicePlay.showAccountCenter() }
                         Button("Report role (enter game)") { model.reportRole() }
                         Button("Notices") { model.run("notices") { try await NicePlay.notices().map { $0.title }.joined(separator: ", ") } }
                     }
                     Divider()
                     Group {
+                        Button("Copy support ID") { _ = NicePlay.copySupportId() }
+                        Button("Check privacy status") {
+                            guard let status = NicePlay.privacy?.policyStatus else { return }
+                            model.add("Policy \(status.version) • \(status.region) • \(status.opsStatus) • pending=\(status.pending)")
+                        }
                         Button("Load products") { model.loadProducts() }
                         ForEach(model.products, id: \.productCode) { product in
-                            Button("Buy \(product.name) \(product.localizedPrice)") { model.buy(product) }.disabled(product.localizedPrice.isEmpty || product.owned)
+                            if product.productCode != NicePlay.initConfig.ads.removeAdsProductCode ||
+                                NicePlay.ads?.canOfferRemoveAds == true {
+                                Button("Buy \(product.name) \(product.localizedPrice)") { model.buy(product) }
+                                    .disabled(product.localizedPrice.isEmpty || product.owned)
+                            }
                         }
                         Button("Review unfinished purchases") { model.run("recover") { "reviewed \(try await NicePlay.pay.recoverPurchases().count) order(s)" } }
                         Button("Restore purchases") { model.run("restore") { "restored \(try await NicePlay.pay.restorePurchases().count) order(s)" } }

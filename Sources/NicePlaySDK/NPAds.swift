@@ -25,6 +25,17 @@ public final class NPAds: NSObject {
         NPAdSession(generation: generation, userId: currentUserId(), token: api.client.token)
     }
     private var canDeliver: Bool { started && activeSession == session && NicePlay.privacy.canRequestAds }
+    private var mayShowRewarded: Bool { canDeliver && session.canReward(serverVerify: config.serverVerify) }
+    private var mayShowForced: Bool {
+        canDeliver && !policy.adsRemoved &&
+            (config.removeAdsProductCode.isEmpty || NicePlay.pay.entitlementsReady)
+    }
+
+    /// 查询完商品和当前玩家权益后读取。未满足条件时宿主应隐藏纯免广告销售入口。
+    public var canOfferRemoveAds: Bool {
+        mayShowForced && NicePlay.pay.canOfferRemoveAds(config, mayRequestAds: NicePlay.privacy.canRequestAds)
+    }
+
     private var mobileAdsStarting = false
     private var mobileAdsReady = false
     private var rewarded: RewardedAd?
@@ -75,7 +86,8 @@ public final class NPAds: NSObject {
     /// 记下首次启动时间（新手保护按它计时），并在允许时初始化广告 SDK。由 SDK 在同意流程结束后调用。
     func start() {
         if started && activeSession != session { invalidateConsent() }
-        guard !started, config.enabled, NPStartupPolicy.hasAdMobAppID else { return }
+        guard !started, config.enabled, NPStartupPolicy.hasAdMobAppID,
+              config.matchesInstalledApp, NicePlay.privacy.canRequestAds else { return }
         policy.installTime()
         activeSession = session
         started = true
@@ -127,16 +139,16 @@ public final class NPAds: NSObject {
     }
 
     /// 激励视频现在能不能播：已加载好，并且没有被每日上限、冷却时间拦下。用来决定“看广告”按钮是否可点。
-    public var isRewardedReady: Bool { canDeliver && showing == nil && rewarded != nil && policy.checkRewarded() == nil }
+    public var isRewardedReady: Bool { mayShowRewarded && showing == nil && rewarded != nil && policy.checkRewarded() == nil }
 
     /// 插屏现在能不能出。
-    public var isInterstitialReady: Bool { canDeliver && showing == nil && interstitial != nil && policy.checkInterstitial() == nil }
+    public var isInterstitialReady: Bool { mayShowForced && showing == nil && interstitial != nil && policy.checkInterstitial() == nil }
 
     /// 预加载。SDK 会自动调用，游戏一般不用管。
     public func preload() {
         guard started, mobileAdsReady else { return }
         loadRewarded()
-        if !policy.adsRemoved { loadInterstitial() }
+        if mayShowForced { loadInterstitial() }
     }
 
     private func loadRewarded() {
@@ -166,7 +178,7 @@ public final class NPAds: NSObject {
     }
 
     private func loadInterstitial() {
-        guard started, mobileAdsReady, !loadingInterstitial, interstitial == nil, !config.interstitialUnitId.isEmpty, !policy.adsRemoved else { return }
+        guard started, mobileAdsReady, !loadingInterstitial, interstitial == nil, !config.interstitialUnitId.isEmpty, mayShowForced else { return }
         loadingInterstitial = true
         let ticket = generation
         Task {
@@ -175,7 +187,7 @@ public final class NPAds: NSObject {
                 let ad = try await InterstitialAd.load(with: config.interstitialUnitId, request: Request())
                 guard ticket == generation else { return }
                 loadingInterstitial = false
-                guard !policy.adsRemoved else { return }
+                guard mayShowForced else { return }
                 interstitialFailures = 0
                 interstitial = ad
                 emit(NPAdEvent.formatInterstitial, NPAdEvent.loaded)
@@ -200,10 +212,10 @@ public final class NPAds: NSObject {
 
     private func reportLoadFailure(_ format: String, _ error: Error, _ failures: Int) {
         let code = (error as NSError).code
-        NPLog.w("Ad \(format) failed to load: \(code) \(error.localizedDescription)")
+        NPLog.w("Ad \(format) failed to load, code \(code)")
         // 无填充（代码 1）很常见，不算错误；其他错误每轮只报第一次，避免刷屏
         if code != 1 && failures == 1 {
-            errors.add(type: NPErrorReporter.LogType.ad, code: "\(format)_LOAD_\(code)", message: error.localizedDescription)
+            errors.add(type: NPErrorReporter.LogType.ad, code: "\(format)_LOAD_\(code)", message: "Ad load failed")
         }
     }
 
@@ -216,7 +228,7 @@ public final class NPAds: NSObject {
     /// - Parameter placement: 广告位名称（如 "revive"、"double_coins"），只用于数据分析
     /// - Throws: 广告没准备好、被每日上限或冷却拦下时抛错（错误码 `NPErrorCode.ad`）。调用前可以先看 `isRewardedReady`。
     public func showRewarded(placement: String, from presenter: UIViewController? = nil) async throws -> NPRewardResult {
-        let block: NPAdPolicy.Block? = canDeliver ? policy.checkRewarded() : .disabled
+        let block: NPAdPolicy.Block? = mayShowRewarded ? policy.checkRewarded() : .disabled
         guard block == nil, showing == nil, let ad = rewarded, let presenter = presenter ?? NPDialogs.topViewController() else {
             if rewarded == nil { preload() }
             throw NPError(NPErrorCode.ad, block.map { "Rewarded ad blocked: \($0.rawValue)" } ?? (showing != nil ? "Another ad is showing" : "Rewarded ad is not ready"))
@@ -283,7 +295,7 @@ public final class NPAds: NSObject {
     /// - Parameter placement: 广告位名称（如 "level_end"），只用于数据分析
     @discardableResult
     public func showInterstitial(placement: String, from presenter: UIViewController? = nil) async -> Bool {
-        let block: NPAdPolicy.Block? = canDeliver ? policy.checkInterstitial() : .disabled
+        let block: NPAdPolicy.Block? = mayShowForced ? policy.checkInterstitial() : .disabled
         guard block == nil, showing == nil, let ad = interstitial, let presenter = presenter ?? NPDialogs.topViewController() else {
             NPLog.i("Interstitial skipped: \(block?.rawValue ?? (showing != nil ? "another ad is showing" : "not ready"))")
             if interstitial == nil && block == nil { preload() }
@@ -307,7 +319,7 @@ public final class NPAds: NSObject {
     }
 
     private var mayLoadDisplayAds: Bool {
-        canDeliver && mobileAdsReady && config.enabled && !policy.adsRemoved
+        mayShowForced && mobileAdsReady && config.enabled
     }
 
     private func clearDisplayAds() {
@@ -446,6 +458,7 @@ public final class NPAds: NSObject {
     func onAdsRemovedChanged(_ removed: Bool) {
         policy.adsRemoved = removed
         if removed { interstitial = nil; clearDisplayAds() }
+        else if mayShowForced { preload() }
     }
 
     private func finishShowing(_ id: ObjectIdentifier, _ error: Error?) {
@@ -454,7 +467,7 @@ public final class NPAds: NSObject {
         guard canDeliver, state.playback.current(session) else { interrupt(state); return }
         if let error = error {
             errors.add(type: NPErrorReporter.LogType.ad, code: "\(state.format.uppercased())_SHOW_\((error as NSError).code)",
-                       message: error.localizedDescription, detail: "placement=\(state.placement)")
+                       message: "Ad presentation failed")
         }
         let format = state.format
         if error == nil {

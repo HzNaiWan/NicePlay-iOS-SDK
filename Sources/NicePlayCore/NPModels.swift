@@ -43,7 +43,7 @@ public struct NPLoginChannel {
     public var tiktokRedirectUri: String { params.str("redirectUri") }
 }
 
-public struct NPAdsConfig {
+public struct NPAdsConfig: Equatable {
     public let enabled: Bool
     public let admobAppId: String
     public let bannerUnitId: String
@@ -86,7 +86,7 @@ public struct NPAdsConfig {
     }
 }
 
-public struct NPPrivacyConfig {
+public struct NPPrivacyConfig: Equatable {
     public let privacyPolicyUrl: String
     public let termsUrl: String
     public let floatingEnabled: Bool

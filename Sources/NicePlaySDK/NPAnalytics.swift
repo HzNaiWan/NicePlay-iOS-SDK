@@ -11,16 +11,33 @@ public final class NPAnalytics {
     private let firebase = NPFirebaseHost()
     private var choice: NPAnalyticsConsent
     private let preferencesStore: NPPreferenceStore
-    private var staged = false
+    private var staged: NPPrivacyPreferences?
     private var agreementVersion: Int?
     private var activePlayer: NPUser? {
         guard let user = NicePlay.preferenceUser, choice.matches(user.userId) else { return nil }
         return user
     }
 
-    var firebaseConsent: Bool { choice.firebase && activePlayer != nil }
-    var adjustConsent: Bool { choice.adjust && activePlayer != nil }
-    var diagnosticsConsent: Bool { choice.diagnostics && activePlayer != nil }
+    private var resolution: NPPreferenceResolution?
+
+    private func permitted(_ purpose: NPDataPurpose) -> Bool {
+        activePlayer != nil && resolution?.permits(purpose, policy: NicePlay.privacy.purposePolicy) == true
+    }
+
+    var firebaseConsent: Bool { permitted(.firebase) }
+    var adjustConsent: Bool { permitted(.adjust) }
+    var diagnosticsConsent: Bool { permitted(.diagnostics) }
+
+    func explicit(_ purpose: NPDataPurpose) -> Bool {
+        resolution?.explicit.contains(purpose) == true
+    }
+
+    var undecided: Set<NPDataPurpose> {
+        guard activePlayer != nil, NicePlay.privacy.purposePolicy != nil else { return [] }
+        var missing = resolution?.ask ?? []
+        if NicePlay.ops.needsDecision { missing.insert(.ops) }
+        return missing
+    }
     var onConsentChanged: (() -> Void)?
 
     /// 兼容旧授权入口。在线时同步到当前玩家的 SDK 偏好，不修改运营统计。
@@ -33,7 +50,7 @@ public final class NPAnalytics {
         if NicePlay.currentUser == nil {
             // 兼容先设置再登录的游戏，不得据此覆盖已保存的玩家选择。
             choice.set(firebase: firebase, adjust: adjust, diagnostics: diagnostics)
-            staged = true
+            staged = NPPrivacyPreferences(firebase: firebase, adjust: adjust, diagnostics: diagnostics, ops: false)
             return
         }
         let value = NPPrivacyPreferences(firebase: firebase, adjust: adjust, diagnostics: diagnostics, ops: preferences.ops)
@@ -41,35 +58,47 @@ public final class NPAnalytics {
     }
 
     var preferences: NPPrivacyPreferences {
-        guard activePlayer != nil else { return preferencesStore.defaults }
+        guard activePlayer != nil else { return NPPrivacyPreferences(requireExplicitConsent: true) }
         return NPPrivacyPreferences(firebase: choice.firebase, adjust: choice.adjust, diagnostics: choice.diagnostics,
-                                    ops: ["granted", "grant_pending"].contains(NicePlay.ops.consentStatus))
+                                    ops: NicePlay.ops.selection)
     }
 
     func restorePreferences() {
         guard let user = activePlayer, let agreementVersion else { return }
-        let value = preferencesStore.preferences(player: user.userId, version: agreementVersion,
-                                                 ops: preferences.ops, staged: staged ? preferences : nil)
-        staged = staged && !preferencesStore.hasRecord(player: user.userId)
-        choice.set(firebase: value.firebase, adjust: value.adjust, diagnostics: value.diagnostics)
+        let state = preferencesStore.resolve(player: user.userId, version: agreementVersion,
+                                             policy: NicePlay.privacy.purposePolicy, ops: NicePlay.ops.selection,
+                                             staged: staged)
+        if preferencesStore.hasRecord(player: user.userId) { staged = nil }
+        resolution = state
+        choice.set(firebase: state.value.firebase, adjust: state.value.adjust, diagnostics: state.value.diagnostics)
     }
 
-    func save(_ value: NPPrivacyPreferences, explicitAnalytics: Bool = false) -> Bool {
+    func save(_ value: NPPrivacyPreferences, explicitAnalytics: Bool = false,
+              asked: Set<NPDataPurpose>? = nil) -> Bool {
         guard let user = activePlayer, let agreementVersion else { return false }
-        let changeOps = !explicitAnalytics && (value.ops != preferences.ops || NicePlay.ops.consentStatus == "unset")
-        guard preferencesStore.save(value, player: user.userId, version: agreementVersion,
-                                    explicitAnalytics: explicitAnalytics, commitOps: {
-            !changeOps || NicePlay.ops.setConsent(value.ops)
+        let before = preferences
+        let policy = NicePlay.privacy.purposePolicy
+        var fields = asked ?? Set(NPDataPurpose.allCases.filter { value[$0] != before[$0] }).union(undecided)
+        if explicitAnalytics { fields = [.firebase, .adjust, .diagnostics] }
+        // 暂停时仍接受用户关闭，不能借配置缺失或临时失败打开新的用途。
+        let blocked = fields.filter { value[$0] && (policy?.rule($0) ?? .off) == .off }
+        if !blocked.isEmpty && !explicitAnalytics { return false }
+        fields.subtract(blocked)
+        guard preferencesStore.saveDecisions(value, player: user.userId, version: agreementVersion,
+                                              policy: policy, fields: fields, commitOps: {
+            !fields.contains(.ops) || NicePlay.ops.setConsent(value.ops)
         }) else { return false }
-        staged = false
-        if choice.adjust && !value.adjust { runtime.rememberWithdrawal() }
-        choice.set(firebase: value.firebase, adjust: value.adjust, diagnostics: value.diagnostics)
+        staged = nil
+        if fields.contains(.adjust) && !value.adjust { runtime.rememberWithdrawal() }
+        if fields.contains(.diagnostics) && !value.diagnostics { NicePlay.diagnosticsWithdrawn() }
+        restorePreferences()
         onConsentChanged?()
         return true
     }
 
     func accountDeleted(playerId: String) {
         preferencesStore.delete(player: playerId)
+        runtime.accountDeleted(playerId)
     }
 
     func prepareFirebase() -> Bool { firebase.prepare() }
@@ -83,16 +112,16 @@ public final class NPAnalytics {
     func suspendFirebase() { firebase.suspend() }
 
     func configure(agreementVersion: Int) {
-        if let previous = self.agreementVersion, previous != agreementVersion { staged = false }
+        if let previous = self.agreementVersion, previous != agreementVersion { staged = nil }
         self.agreementVersion = agreementVersion
-        let wasAuthorized = choice.adjust
+        resolution = nil
         choice.configure(agreementVersion: agreementVersion)
-        if wasAuthorized && !choice.adjust { runtime.rememberWithdrawal() }
     }
 
     func selectPlayer(_ player: String?) {
         if choice.selectPlayer(player) {
-            staged = false
+            staged = nil
+            resolution = nil
             // 先断开旧会话，再关闭转发。不能把切号当成旧账号的显式撤回。
             runtime.changeSession(user: nil, token: nil)
         }

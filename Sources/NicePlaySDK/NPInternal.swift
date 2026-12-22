@@ -6,26 +6,26 @@ enum NPLog {
     static var debug = false
 
     /// 每行日志另外交给它一份（详细日志上传用）。它自己判断要不要留，这里不管。
-    static var sink: ((_ level: String, _ message: String) -> Void)?
+    static var sink: ((_ level: String, _ message: String, _ traceId: String?) -> Void)?
 
     static func d(_ message: @autoclosure () -> String) {
         guard debug || sink != nil else { return }
         let text = NPRedactor.redact(message())
         if debug { NSLog("[NicePlay] %@", text) }
-        sink?("DEBUG", text)
+        sink?("DEBUG", text, nil)
     }
 
     /// 关键流程日志：初始化、登录、接口结果、商品和支付、广告。不受 debug 开关影响，联调和线上排查都靠它。
-    static func i(_ message: String) {
+    static func i(_ message: String, traceId: String? = nil) {
         let text = NPRedactor.redact(message)
         NSLog("[NicePlay] %@", text)
-        sink?("INFO", text)
+        sink?("INFO", text, traceId)
     }
 
     static func w(_ message: String) {
         let text = NPRedactor.redact(message)
         NSLog("[NicePlay] %@", text)
-        sink?("WARN", text)
+        sink?("WARN", text, nil)
     }
 }
 

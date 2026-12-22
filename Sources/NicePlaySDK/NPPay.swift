@@ -34,6 +34,25 @@ public final class NPPay {
     private var waitingForDelivery = [String: (player: String, transaction: Transaction)]()
     private var reportedOrders = Set<String>()
     private var reportedMissing = ""
+    private var reportedAt: Int64 = 0
+    private var entitlementToken: String?
+    private var productsToken: String?
+    private var queryGeneration: UInt64 = 0
+    private var entitlementGeneration: UInt64 = 0
+
+    var entitlementsReady: Bool {
+        loggedIn && entitlementToken != nil && entitlementToken == api.client.token && currentUser()?.token == entitlementToken
+    }
+
+    func recheckRemovalBinding() {
+        if entitlementsReady { onEntitlements(entitlements) }
+    }
+
+    func canOfferRemoveAds(_ config: NPAdsConfig, mayRequestAds: Bool) -> Bool {
+        config.canOfferRemoveAds(installed: Bundle.main.object(forInfoDictionaryKey: "GADApplicationIdentifier") as? String,
+                                 mayRequestAds: mayRequestAds, online: loggedIn && productsToken == api.client.token,
+                                 products: products, entitlements: entitlementsReady ? entitlements : nil)
+    }
 
     init(api: NPAPI, ops: NPOps, store: NPStore, errors: NPErrorReporter, onEntitlements: @escaping (Set<String>) -> Void, onPaid: @escaping (NPOrder, NPProduct?) -> Void,
          onEvent: @escaping (String, [String: String]) -> Void, lastRole: @escaping () -> NPRole?,
@@ -74,22 +93,46 @@ public final class NPPay {
     /// 没在 App Store Connect 配置或查询失败的商品该字段为空，此时不要展示购买入口。
     public func queryProducts() async throws -> [NPProduct] {
         let session = api.client.token
-        var list = try await api.products()
-        let ids = list.map { $0.appleProductId }.filter { !$0.isEmpty }
-        do {
-            let storeProducts = try await Product.products(for: ids)
-            let prices = Dictionary(storeProducts.map { ($0.id, $0.displayPrice) }, uniquingKeysWith: { first, _ in first })
-            for index in list.indices { list[index].localizedPrice = prices[list[index].appleProductId] ?? "" }
-            // 查不到的商品一定打日志，联调时能直接看到价格为空的原因
-            for id in ids where prices[id] == nil {
-                NPLog.w("App Store has no product '\(id)' for this app (not created in App Store Connect, not cleared for sale, bundle ID mismatch, or the Paid Apps agreement is not active). localizedPrice stays empty")
-            }
-            reportMissingProducts(ids.filter { prices[$0] == nil }, total: list.count)
-        } catch {
-            NPLog.w("App Store product query failed, localizedPrice stays empty: \(error.localizedDescription)")
+        queryGeneration &+= 1
+        let generation = queryGeneration
+        productsToken = nil
+        let trace = NPRequestTrace()
+        let diagnostics = NicePlay.analytics.diagnosticsConsent
+        var list = try await api.products(trace: trace)
+        guard session == api.client.token, queryGeneration == generation else {
+            throw NPError(NPErrorCode.notLoggedIn, "Payment session changed")
         }
-        NPLog.i("queryProducts: server returned \(list.count) products, App Store returned prices for \(list.filter { !$0.localizedPrice.isEmpty }.count)")
-        if session != api.client.token { throw NPError(NPErrorCode.notLoggedIn, "Payment session changed") }
+        let ids = list.map { $0.appleProductId }.filter { !$0.isEmpty }
+        var storeError: Int?
+        if !ids.isEmpty {
+            do {
+                let storeProducts = try await Product.products(for: Set(ids))
+                let prices = Dictionary(storeProducts.map { ($0.id, $0.displayPrice) }, uniquingKeysWith: { first, _ in first })
+                for index in list.indices { list[index].localizedPrice = prices[list[index].appleProductId] ?? "" }
+            } catch {
+                // 只提取受控数值，异常正文可能含商品、商店地区或账号。
+                storeError = (error as NSError).code
+            }
+        }
+        guard session == api.client.token, queryGeneration == generation else {
+            throw NPError(NPErrorCode.notLoggedIn, "Payment session changed")
+        }
+        let priced = list.filter { !$0.localizedPrice.isEmpty }.count
+        let result = api.client.support.storeResult(traceId: trace.id, requested: list.count, priced: priced,
+                                                    configured: ids.count, error: storeError)
+        if diagnostics && NicePlay.analytics.diagnosticsConsent {
+            reportStoreResult(result)
+        }
+        if result.code != "OK" {
+            NPToast.showSupport(result.traceId, message: NPStrings.get("support_retry"))
+        }
+        if loggedIn, !entitlementsReady, !NicePlay.initConfig.ads.removeAdsProductCode.isEmpty {
+            try? await refreshEntitlements()
+            guard session == api.client.token, queryGeneration == generation else {
+                throw NPError(NPErrorCode.notLoggedIn, "Payment session changed")
+            }
+        }
+        productsToken = session
         products = list
         return list
     }
@@ -132,20 +175,22 @@ public final class NPPay {
     private func buy(_ request: NPPurchaseRequest) async throws -> NPOrder {
         let session = api.client.token
         let ticket: NPOrderTicket
+        let trace = NPRequestTrace()
         var orderRequest = request
         let owner = playerId() ?? ""
         if !ops.allowsCheckout(playerId: owner) { orderRequest.opsContext = nil }
         do {
-            ticket = try await api.createOrder(payChannel: NPPayChannel.apple, orderRequest, expectedToken: session)
+            ticket = try await api.createOrder(payChannel: NPPayChannel.apple, orderRequest, expectedToken: session, trace: trace)
             try checkSession(session)
         } catch let error as NPError {
             try checkSession(session)
             report("ORDER_CREATE_\(error.code)", error, request.productCode)
             throw error
         }
+        var verifying = false
         do {
             guard let product = try await Product.products(for: [ticket.storeProductId]).first else {
-                throw NPError(NPErrorCode.store, "Product \(ticket.storeProductId) is not available on the App Store")
+                throw NPError(NPErrorCode.store, "Product unavailable on the App Store")
             }
             try checkSession(session)
             guard let token = UUID(uuidString: ticket.appAccountToken), !ticket.orderId.isEmpty,
@@ -166,6 +211,9 @@ public final class NPPay {
                 guard transaction.productID == ticket.storeProductId, transaction.appAccountToken == token else {
                     throw NPError(NPErrorCode.badResponse, "Unexpected App Store transaction")
                 }
+                let result = api.client.support.record(.purchase, code: .ok, traceId: trace.id)
+                NicePlay.logSupport(result)
+                verifying = true
                 let order = try await submit(transaction, orderId: ticket.orderId)
                 try? await refreshEntitlements()
                 try checkSession(session)
@@ -179,11 +227,22 @@ public final class NPPay {
             }
         } catch let error as NPError {
             try checkSession(session)
-            if !error.isCancelled && error.code != NPErrorCode.serverPurchasePending { report("PURCHASE_\(error.code)", error, request.productCode) }
+            if !verifying {
+                let code: NPSupportCode = error.isCancelled ? .cancelled :
+                    (error.code == NPErrorCode.serverPurchasePending ? .pending : .sdk(error.code))
+                let result = api.client.support.record(.purchase, code: code, traceId: trace.id)
+                NicePlay.logSupport(result)
+                if !error.isCancelled && error.code != NPErrorCode.serverPurchasePending {
+                    report("PURCHASE_\(error.code)", error, request.productCode)
+                }
+            }
             throw error
         } catch {
             try checkSession(session)
-            let wrapped = NPError(NPErrorCode.store, "STOREKIT: \(error.localizedDescription)")
+            let result = api.client.support.record(.purchase, code: .billing((error as NSError).code),
+                                                   traceId: trace.id)
+            NicePlay.logSupport(result)
+            let wrapped = NPError(NPErrorCode.store, "StoreKit request failed")
             report("STOREKIT", wrapped, request.productCode)
             throw wrapped
         }
@@ -309,6 +368,7 @@ public final class NPPay {
 
     /// 登录成功时由 SDK 调用：刷新权益并补单。
     func onSessionReady() {
+        if entitlementToken != api.client.token { entitlementToken = nil; entitlements = [] }
         Task {
             try? await refreshEntitlements()
             await recoverAutomatically()
@@ -318,6 +378,11 @@ public final class NPPay {
     func onLogout() {
         waitingForDelivery.removeAll()
         reportedOrders.removeAll()
+        entitlementToken = nil
+        productsToken = nil
+        reportedMissing = ""
+        queryGeneration &+= 1
+        entitlementGeneration &+= 1
         products = []
         entitlements = []
         onEntitlements([])
@@ -334,24 +399,31 @@ public final class NPPay {
 
     private func refreshEntitlements() async throws {
         let session = api.client.token
+        entitlementGeneration &+= 1
+        let generation = entitlementGeneration
         let owned = Set(try await api.entitlements())
         try checkSession(session)
+        guard generation == entitlementGeneration else { return }
+        entitlementToken = session
         entitlements = owned
         onEntitlements(owned)
     }
 
-    /// 商店里查不到的商品报到后台（同一批只报一次），不用等研发来问才知道商品没配好。
-    private func reportMissingProducts(_ missing: [String], total: Int) {
-        if missing.isEmpty { return }
-        let key = missing.sorted().joined(separator: ",")
-        if key == reportedMissing { return }
+    private func reportStoreResult(_ info: NPSupportInfo) {
+        NicePlay.logSupport(info, storeLookup: true)
+        guard info.code != "OK" else { reportedMissing = ""; return }
+        let key = info.storeSummary
+        guard key != reportedMissing || info.timeMs < reportedAt || info.timeMs - reportedAt >= 300_000 else { return }
         reportedMissing = key
-        errors.add(type: NPErrorReporter.LogType.pay, code: "PRODUCT_NOT_IN_STORE",
-                   message: "App Store returned no price for \(missing.count) of \(total) products", detail: "products=\(key)")
+        reportedAt = info.timeMs
+        errors.add(type: NPErrorReporter.LogType.pay, code: "STORE_QUERY", message: key, traceId: info.traceId)
+        Task { await errors.flush() }
     }
 
-    private func report(_ code: String, _ error: NPError, _ product: String) {
+    private func report(_ code: String, _ error: NPError, _: String) {
         if error.isNetwork || error.isCancelled || error.code == NPErrorCode.serverPurchasePending { return }
-        errors.add(type: NPErrorReporter.LogType.pay, code: code, message: error.message, detail: "product=\(product)")
+        let entry = api.client.support.latest
+        errors.add(type: NPErrorReporter.LogType.pay, code: code,
+                   message: entry?.summary ?? "Payment failed", traceId: entry?.traceId)
     }
 }

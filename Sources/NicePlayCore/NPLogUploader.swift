@@ -18,9 +18,9 @@ public final class NPLogUploader: @unchecked Sendable {
     private var scope = NPDiagnosticsScope()
 
     @discardableResult
-    public func setDiagnosticsOwner(_ token: String?) -> Bool {
+    public func setDiagnosticsOwner(_ token: String?, policy: NPPurposePolicy? = nil) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard scope.update(token) else { return false }
+        guard scope.update(token, policy: policy) else { return false }
         until = 0
         queue.removeAll()
         return true
@@ -69,13 +69,14 @@ public final class NPLogUploader: @unchecked Sendable {
     }
 
     /// 记一行。没开上传时直接返回，不占内存。
-    public func add(level: String, message: String) {
+    public func add(level: String, message: String, traceId: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         guard until > api.client.serverNow(), scope.permits(api.client) else { return }
-        let entry: [String: Any] = [
+        var entry: [String: Any] = [
             "level": level, "message": String(NPRedactor.redact(message).prefix(NPLogUploader.maxMessage)),
             "clientTime": api.client.serverNow(),
         ]
+        if let traceId, NPRequestTrace.valid(traceId) { entry["traceId"] = traceId }
         if queue.count >= NPLogUploader.maxQueue { queue.removeFirst() }
         queue.append(entry)
     }
@@ -101,7 +102,11 @@ public final class NPLogUploader: @unchecked Sendable {
 
     private func takeBatch() -> ([[String: Any]], NPDiagnosticsScope)? {
         lock.lock(); defer { lock.unlock() }
-        guard !queue.isEmpty, scope.permits(api.client) else { return nil }
+        guard until > api.client.serverNow(), scope.permits(api.client) else {
+            queue.removeAll()
+            return nil
+        }
+        guard !queue.isEmpty else { return nil }
         let batch = Array(queue.prefix(NPLogUploader.batchSize))
         queue.removeFirst(batch.count)
         return (batch, scope)
@@ -109,7 +114,7 @@ public final class NPLogUploader: @unchecked Sendable {
 
     private func putBack(_ batch: [[String: Any]], _ captured: NPDiagnosticsScope) {
         lock.lock(); defer { lock.unlock() }
-        guard captured == scope, scope.permits(api.client) else { return }
+        guard captured == scope, scope.permits(api.client), until > api.client.serverNow() else { return }
         queue.insert(contentsOf: batch, at: 0)
         if queue.count > NPLogUploader.maxQueue { queue.removeFirst(queue.count - NPLogUploader.maxQueue) }
     }

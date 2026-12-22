@@ -20,6 +20,10 @@ public final class NPOps {
         var rules: Scope?
         var file = UUID()
         var day: Int64?
+        var choiceSource: String?
+        var choiceVersion: Int?
+        var choiceTime: Int64?
+        var reconfirm: Bool?
     }
 
     private struct Ticket {
@@ -47,9 +51,52 @@ public final class NPOps {
     private var policy = Policy()
     // 跨会话恢复的待确认授权可能已被另一台设备撤回，不可重放老的显式授权。
     private var verifyRestoredGrant = false
+    public var onReconfirmationRequired: (() -> Void)?
+    public var onPolicyStale: (() -> Void)?
     private var ticket: Ticket?
     private var verified = false
     private var remoteDisabled = false
+    private var pauseReason: String?
+    private var purposePolicy: NPPurposePolicy?
+    private var explicitOnly = false
+
+    private var rule: NPPurposePolicy.Rule {
+        let value = purposePolicy?.rule(.ops) ?? .off
+        return explicitOnly && value == .defaultOn ? .ask : value
+    }
+
+    private var explicitForCurrentPolicy: Bool {
+        policy.decided == true && policy.choiceSource == "EXPLICIT" &&
+            policy.agreement == agreementVersion() && policy.choiceVersion == purposePolicy?.version
+    }
+
+    private var permitsGrant: Bool {
+        rule == .defaultOn || (rule == .ask && explicitForCurrentPolicy)
+    }
+
+    /// 临时暂停保留玩家选择。策略变更时旧票据不能用于新地区或新授权状态。
+    public func applyPurposePolicy(_ next: NPPurposePolicy?) {
+        let changed = next?.version != purposePolicy?.version || next?.region != purposePolicy?.region ||
+            next?.rule(.ops) != purposePolicy?.rule(.ops)
+        purposePolicy = next
+        guard changed else { return }
+        revision &+= 1
+        verified = false
+        ticket = nil
+        if policy.granted {
+            if policy.pending && policy.decided != false { verifyRestoredGrant = true }
+            if !permitsGrant {
+                discard()
+                persist()
+            }
+            if pauseReason == "policy_required" {
+                retryAt = 0
+                remoteDisabled = false
+                pauseReason = nil
+            }
+        }
+        schedule()
+    }
     private var foreground = false
     private var playable = false
     private var worker: Task<Void, Never>?
@@ -90,7 +137,7 @@ public final class NPOps {
         loggedIn && owner == playerId && self.token == token
     }
 
-    private var authorized: Bool { loggedIn && privacy() && allowsCollection() && policy.granted && !policy.pending && policy.agreement == agreementVersion() }
+    private var authorized: Bool { loggedIn && privacy() && allowsCollection() && permitsGrant && policy.granted && !policy.pending && policy.agreement == agreementVersion() }
     private func active(_ version: UInt64) -> Bool { revision == version && authorized }
 
     @discardableResult
@@ -140,6 +187,7 @@ public final class NPOps {
         if !id.isEmpty && (next.isEmpty || next != client.token) { return }
         if owner == id && token == next { return }
         remoteDisabled = false
+        pauseReason = nil
         revision &+= 1
         // 退出只分离队列。仅原玩家重登并重新核对环境和授权轮次后可续传。
         if id != owner { playable = false }
@@ -166,7 +214,10 @@ public final class NPOps {
         key = identity(origin, player: owner)
         if let previous = load(key) {
             policy = previous
-            verifyRestoredGrant = policy.granted && policy.pending
+            verifyRestoredGrant = policy.granted && policy.pending && policy.decided != false
+            if policy.choiceSource == nil && (policy.granted || policy.decided != nil) {
+                policy.choiceSource = "MIGRATED"
+            }
             if policy.rules != nil { flushAt = 0 }
         } else if store.string(key) != nil {
             // 不能把损坏的撤回记录当作新玩家。
@@ -187,17 +238,48 @@ public final class NPOps {
     }
 
     public func privacyChanged() {
-        if policy.granted && (!privacy() || policy.agreement != agreementVersion()) { _ = setConsent(false) }
+        guard loggedIn, policy.granted else { return }
+        if policy.agreement != agreementVersion() {
+            // 新协议不能复用旧授权，旧的撤回不经过本分支。
+            revision &+= 1
+            discard()
+            policy.granted = false
+            policy.pending = false
+            policy.decided = nil
+            policy.choiceSource = nil
+            verifyRestoredGrant = false
+            persist()
+        }
     }
 
-    /// 仅在启动条件满足且在线会话已提交之后调用。默认请求不得覆盖本地或服务端的撤回。
+    /// 严格模式或地区切换只暂停默认授权，不替玩家发出撤回。
     public func applyPreferenceDefaults(requireExplicitConsent: Bool) {
+        if explicitOnly != requireExplicitConsent {
+            explicitOnly = requireExplicitConsent
+            if loggedIn && policy.granted && !permitsGrant {
+                revision &+= 1
+                discard()
+                persist()
+            }
+        }
         guard loggedIn, privacy() else { return }
-        if requireExplicitConsent {
-            if policy.decided == false && policy.granted { _ = setConsent(false) }
-        } else if consentStatus == "unset" {
+        if rule == .defaultOn && !policy.granted && !policy.pending &&
+            policy.decided != true && policy.reconfirm != true {
             _ = changeConsent(true, automaticGrant: true)
         }
+        schedule()
+    }
+
+    public var needsDecision: Bool {
+        guard loggedIn, rule != .off else { return false }
+        if policy.reconfirm == true { return true }
+        if !policy.granted && (policy.decided == true || policy.pending) { return false }
+        return rule == .ask && (!policy.granted || !explicitForCurrentPolicy)
+    }
+
+    /// 选择与实际生效分开。已停采的历史手动选择仍可撤回。
+    public var selection: Bool {
+        loggedIn && policy.granted && (permitsGrant || (rule == .off && policy.choiceSource == "EXPLICIT"))
     }
 
     /// true 仅表示该选择已在本机记录。服务端确认授权并下发配置前不会开始采集。
@@ -207,14 +289,14 @@ public final class NPOps {
     }
 
     private func changeConsent(_ granted: Bool, automaticGrant: Bool) -> Bool {
-        guard loggedIn, !granted || privacy() else { return false }
+        guard loggedIn, !granted || (privacy() && rule != .off) else { return false }
         // 退出、切号或重试都不能让旧授权覆盖尚未同步的撤回。确认撤回后需玩家重新选择。
         if policy.pending && !policy.granted {
             schedule()
             return !granted
         }
         if granted && policy.granted && policy.agreement == agreementVersion() &&
-            (automaticGrant || (policy.decided != false && !verifyRestoredGrant)) {
+            (automaticGrant || (explicitForCurrentPolicy && !verifyRestoredGrant)) {
             schedule()
             return true
         }
@@ -224,7 +306,12 @@ public final class NPOps {
         if !granted { playable = false }
         policy.granted = granted
         policy.decided = !automaticGrant
+        policy.choiceSource = granted ? (automaticGrant ? "DEFAULT" : "EXPLICIT") : "WITHDRAWN"
+        policy.choiceTime = client.serverNow()
+        policy.choiceVersion = purposePolicy?.version
+        policy.reconfirm = false
         remoteDisabled = false
+        pauseReason = nil
         policy.agreement = agreementVersion()
         policy.pending = true
         failures = 0
@@ -244,14 +331,20 @@ public final class NPOps {
     /// 当前在线玩家的本地选择与平台确认情况。是否可入队另看 status。
     public var consentStatus: String {
         guard loggedIn else { return "unavailable" }
-        if policy.pending { return policy.granted ? "grant_pending" : "revoke_pending" }
+        if policy.pending && !policy.granted { return "revoke_pending" }
+        if policy.reconfirm == true { return "reconfirmation_required" }
+        if let pauseReason { return pauseReason }
+        if !policy.granted && policy.decided == true { return "revoked" }
+        if rule == .off { return purposePolicy?.valid() == true ? "disabled" : "policy_required" }
+        if policy.granted && !permitsGrant { return "policy_required" }
+        if policy.pending { return "grant_pending" }
         if policy.granted { return "granted" }
-        return policy.decided == true ? "revoked" : "unset"
+        return "unset"
     }
 
     /// Local enqueue readiness. Existing rules allow offline queuing during ticket refresh.
     public var status: String {
-        guard loggedIn, policy.granted, privacy(), allowsCollection(), policy.agreement == agreementVersion(), !remoteDisabled else {
+        guard loggedIn, policy.granted, privacy(), allowsCollection(), permitsGrant, policy.agreement == agreementVersion(), !remoteDisabled else {
             return "disabled"
         }
         return policy.pending || !verified || policy.rules == nil ? "pending" : "ready"
@@ -384,6 +477,77 @@ public final class NPOps {
 
     private enum Failure: Error { case retry }
 
+    private func decisionFields(recheck: Bool = false) -> JSON {
+        let source: String
+        if !policy.granted {
+            source = "WITHDRAWN"
+        } else if recheck {
+            source = "RECHECK"
+        } else if policy.decided == false {
+            source = "DEFAULT"
+        } else if !explicitForCurrentPolicy {
+            source = "MIGRATED"
+        } else {
+            source = policy.choiceSource ?? "MIGRATED"
+        }
+        var body: JSON = ["choiceSource": source]
+        if let purposePolicy, purposePolicy.valid() { body["purposeVersion"] = purposePolicy.version }
+        if agreementVersion() > 0 { body["agreementVersion"] = agreementVersion() }
+        return body
+    }
+
+    /// 服务未启用与撤回含义不同。仅明确撤回或未确认的手动开启才改变本地状态。
+    private func acceptDenial(confirmed: Bool, unconfirmed: Bool = false) {
+        let prompt = verifyRestoredGrant || unconfirmed
+        revision &+= 1
+        discard()
+        policy.granted = false
+        policy.decided = true
+        policy.pending = !confirmed
+        policy.reconfirm = prompt
+        policy.choiceSource = unconfirmed ? "MIGRATED" : "WITHDRAWN"
+        policy.choiceTime = nil
+        policy.choiceVersion = purposePolicy?.version
+        policy.agreement = agreementVersion()
+        verifyRestoredGrant = false
+        pauseReason = nil
+        remoteDisabled = false
+        failures = 0
+        retryAt = 0
+        persist()
+        if policy.pending { schedule() }
+        if prompt && confirmed { onReconfirmationRequired?() }
+    }
+
+    private func pause(_ reason: String, after seconds: Int64) {
+        pauseReason = reason
+        remoteDisabled = true
+        discard()
+        persist()
+        retryAt = client.serverNow() + seconds * 1_000 + Int64.random(in: 0...seconds * 100)
+    }
+
+    private func disabled(_ response: JSON) -> Bool {
+        guard Self.flag(response["enabled"]) == false, policy.granted else { return false }
+        switch response["reason"] as? String {
+        case "WITHDRAWN": acceptDenial(confirmed: Self.flag(response["withdrawalPending"]) != true)
+        case "UNCONFIRMED": acceptDenial(confirmed: true, unconfirmed: true)
+        case "POLICY_REQUIRED": pause("policy_required", after: 300)
+        case "POLICY_STALE":
+            pause("policy_required", after: 300)
+            onPolicyStale?()
+        default: pause("disabled", after: 60)
+        }
+        return true
+    }
+
+    private func incompatible(_ error: Error) -> Bool {
+        guard let error = error as? NPError else { return false }
+        return (error.code == NPErrorCode.badResponse &&
+            ["HTTP 404:", "HTTP 405:", "HTTP 410:"].contains(where: { error.message.hasPrefix($0) })) ||
+            error.code == 2006
+    }
+
     /// 同一会话已完成核验时允许离线排队。重连后必须重新核对票据、环境和授权轮次。
     private func queueActivity(_ version: UInt64) async {
         guard active(version), verified, foreground, playable,
@@ -398,8 +562,8 @@ public final class NPOps {
     /// 网络等待期间允许切号、撤权与追加。恢复执行时必须再次核对版本和令牌。
     func process(force: Bool = false) async {
         guard loggedIn, !running, !Task.isCancelled else { return }
-        // UMP 更新期间暂停采集和授权请求，不能阻塞无标识的撤回请求。
-        if policy.granted && (!privacy() || !allowsCollection() || policy.agreement != agreementVersion()) { return }
+        // 运营用途独立于广告许可，缺策略时仍可发送撤回。
+        if policy.granted && (!privacy() || !allowsCollection() || !permitsGrant || policy.agreement != agreementVersion()) { return }
         guard policy.pending || authorized else { return }
         let now = client.serverNow()
         running = true
@@ -412,22 +576,21 @@ public final class NPOps {
             if policy.pending {
                 // 老服务不支持该接口时继续等待，绝不改用手动授权接口重试。
                 let automaticGrant = policy.granted && (policy.decided == false || verifyRestoredGrant)
-                var body: JSON = ["policyVersion": 1]
+                var body = decisionFields(recheck: policy.granted && verifyRestoredGrant)
+                body["policyVersion"] = 1
                 if !automaticGrant { body["granted"] = policy.granted }
                 let response = try await signal(automaticGrant ? "default-consent" : "consent", body: body, owner: login) as? JSON
                 guard revision == version && loggedIn else { return }
+                if let response, disabled(response) { return }
                 if policy.granted, let response, Self.flag(response["granted"]) == false {
-                    // A later withdrawal wins. A grant must never silently restart on retry.
-                    _ = setConsent(false)
-                    if Self.flag(response["synced"]) == true && Self.flag(response["withdrawalPending"]) != true {
-                        policy.pending = false
-                        persist()
-                    }
+                    acceptDenial(confirmed: Self.flag(response["synced"]) == true && Self.flag(response["withdrawalPending"]) != true)
                     return
                 }
                 guard let response, Self.flag(response["granted"]) == policy.granted,
                       Self.flag(response["synced"]) == true else { throw Failure.retry }
                 policy.pending = false
+                pauseReason = nil
+                remoteDisabled = false
                 verifyRestoredGrant = false
                 persist()
             }
@@ -436,16 +599,10 @@ public final class NPOps {
             if ticket == nil || ticket!.expires <= time + 10_000 {
                 if let ticket, verified, flushAt == nil, added == 0,
                    !foreground || (!force && time - ticket.issued < ticket.idleDelay) { return }
-                let response = try await signal("ticket", body: [:], owner: login) as? JSON
+                let response = try await signal("ticket", body: decisionFields(), owner: login) as? JSON
                 guard active(version) else { return }
-                guard let response, let enabled = Self.flag(response["enabled"]) else { throw Failure.retry }
-                if !enabled {
-                    remoteDisabled = true
-                    discard()
-                    persist()
-                    retryAt = now + 60_000
-                    return
-                }
+                guard let response, Self.flag(response["enabled"]) != nil else { throw Failure.retry }
+                if disabled(response) { return }
                 try updateTicket(response, now: now)
                 await queueActivity(version)
                 guard active(version) else { return }
@@ -461,8 +618,14 @@ public final class NPOps {
             retryAt = 0
         } catch {
             guard revision == version else { return }
+            // 不支持的授权/票据 API 只低频探测，任何失败都不能降级到手动开启。
+            if policy.granted && (policy.pending || ticket == nil) && incompatible(error) {
+                pause("incompatible", after: 900)
+                return
+            }
             failures = min(failures + 1, 8)
-            retryAt = client.serverNow() + (1_000 << failures)
+            let delay: Int64 = 1_000 << failures
+            retryAt = client.serverNow() + Int64.random(in: (delay * 8 / 10)...(delay * 12 / 10))
         }
     }
 
@@ -487,6 +650,7 @@ public final class NPOps {
             persist()
         }
         remoteDisabled = false
+        pauseReason = nil
         ticket = Ticket(expires: expiry, issued: issued, received: client.serverNow(), target: target, bearer: bearer)
         verified = true
     }
@@ -516,7 +680,8 @@ public final class NPOps {
             let body = try JSONSerialization.data(withJSONObject: envelope)
             guard body.count <= 65_536, ticket.expires > eventNow, active(version) else { throw Failure.retry }
             let request = NPHTTPRequest(method: "POST", url: ticket.target,
-                headers: ["Authorization": "Bearer " + ticket.bearer, "Content-Type": "application/json"], body: body)
+                headers: ["Authorization": "Bearer " + ticket.bearer, "Content-Type": "application/json",
+                          "X-Trace-Id": NPClient.randomHex(8)], body: body)
             let response = try await upload.execute(request)
             guard active(version) else { return }
             if [401, 403].contains(response.status) { self.ticket = nil }

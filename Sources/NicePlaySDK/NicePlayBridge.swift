@@ -55,9 +55,13 @@ public enum NicePlayBridge {
 
     /// 不需要等待的查询，直接返回 JSON 字符串。未知的方法返回空对象。
     public static func query(_ method: String, argsJson: String?) -> String {
-        guard active else { return "{}" }
+        guard active || method == "support.latest" else { return "{}" }
         let args = parse(argsJson)
         switch method {
+        case "support.latest":
+            guard let info = NicePlay.latestSupport else { return "{}" }
+            return string(["traceId": info.traceId, "stage": info.stage, "code": info.code, "timeMs": info.timeMs,
+                           "requested": info.requested, "priced": info.priced, "retryable": info.retryable])
         case "analytics.attribution": return string(NicePlay.analytics.attribution)
         case "analytics.adid": return string(["value": NicePlay.analytics.adid ?? ""])
         case "analytics.lastDeepLink": return string(["url": NicePlay.analytics.lastDeepLink ?? ""])
@@ -66,6 +70,10 @@ public enum NicePlayBridge {
         case "guestId": return string(["value": NicePlay.guestId])
         case "initConfig": return string(configJSON(NicePlay.initConfig))
         case "ads.isRewardedReady": return string(["value": NicePlay.ads?.isRewardedReady ?? false])
+        case "ads.canOfferRemoveAds": return string(["value": NicePlay.ads?.canOfferRemoveAds ?? false])
+        case "privacy.policyStatus":
+            let status = NicePlay.privacy.policyStatus
+            return string(["version": status.version, "region": status.region, "opsStatus": status.opsStatus, "pending": status.pending])
         case "ads.isInterstitialReady": return string(["value": NicePlay.ads?.isInterstitialReady ?? false])
         case "pay.hasEntitlement": return string(["value": NicePlay.pay?.hasEntitlement(args["productCode"] as? String ?? "") ?? false])
         case "privacy.isPrivacyOptionsRequired": return string(["value": NicePlay.privacy?.isPrivacyOptionsRequired ?? false])
@@ -288,7 +296,7 @@ public enum NicePlayBridge {
 
     private static func configJSON(_ config: NPInitConfig) -> [String: Any] {
         ["appId": config.appId, "gameName": config.gameName, "loginChannels": config.loginChannels.map { $0.channel },
-         "adsEnabled": config.ads.enabled && NPStartupPolicy.hasAdMobAppID, "removeAdsProductCode": config.ads.removeAdsProductCode,
+         "adsEnabled": config.ads.enabled && NPStartupPolicy.hasAdMobAppID && config.ads.matchesInstalledApp, "removeAdsProductCode": config.ads.removeAdsProductCode,
          "privacyPolicyUrl": config.privacy.privacyPolicyUrl, "termsUrl": config.privacy.termsUrl,
          "supportUrl": config.privacy.supportUrl, "supportEmail": config.privacy.supportEmail,
          "floatingEnabled": config.privacy.floatingEnabled, "embeddedWebEnabled": config.privacy.embeddedWebEnabled,

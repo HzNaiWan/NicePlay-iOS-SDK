@@ -318,6 +318,15 @@ final class RulesAndReporterTests: XCTestCase {
         }
     }
 
+    func testServerVerifiedRewardRequiresBothPlayerAndSession() {
+        for row in [("", nil as String?), ("player", nil), ("", "token"), ("player", "  ")] {
+            let session = NPAdSession(generation: 1, userId: row.0, token: row.1)
+            XCTAssertFalse(session.canReward(serverVerify: true))
+            XCTAssertTrue(session.canReward(serverVerify: false))
+        }
+        XCTAssertTrue(NPAdSession(generation: 2, userId: "one", token: "test").canReward(serverVerify: true))
+    }
+
     func testFullScreenCallbacksNeedTheSameAdPlayerSessionAndGrant() {
         let ad = NSObject(), nextAd = NSObject()
         let same = NPAdSession(generation: 1, userId: "one", token: "old")

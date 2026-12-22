@@ -11,6 +11,11 @@ import Foundation
         self.userId = userId
         self.token = token
     }
+
+    public func canReward(serverVerify: Bool) -> Bool {
+        !serverVerify || (!userId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                          !(token ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 }
 
 /// 广告委托由多个全屏格式共用。实例和会话都相符时，每类回调最多接受一次。

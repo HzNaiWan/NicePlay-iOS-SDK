@@ -39,6 +39,7 @@ final class NPAdjustRuntime {
     private var config: NPAdjustPolicy?
     private var remoteVersion = 0
     private let withdrawals: NPAdjustWithdrawals
+    private let binding: NPAdjustBinding
     private var retry: Task<Void, Never>?
     private var retryAttempt = 0
     private var allowDeferred = false
@@ -63,6 +64,8 @@ final class NPAdjustRuntime {
     private struct Report: Equatable {
         let version: Int
         let consent: Bool
+        let purposeVersion: Int?
+        let choiceSource: String?
         let adid: String
         let fields: [String: String]
     }
@@ -72,6 +75,7 @@ final class NPAdjustRuntime {
         self.api = api
         self.orders = NPAdjustDedup(store: store)
         self.withdrawals = NPAdjustWithdrawals(store: store)
+        self.binding = NPAdjustBinding(store: store)
         delegate.runtime = self
     }
 
@@ -85,6 +89,20 @@ final class NPAdjustRuntime {
         config = next
     }
 
+    private func pendingRemoval(_ player: String) -> Bool {
+        withdrawals.pending(player) || binding.awaitingRemoval(player)
+    }
+
+    func accountDeleted(_ player: String) {
+        binding.clear(player)
+        withdrawals.acknowledge(player)
+    }
+
+    /// 新的有效地区策略下重新从 Adjust 获取，不复用过期报告的 ADID 快照。
+    func purposeRefreshed() {
+        lastReport = nil
+    }
+
     func changeSession(user: String?, token: String?) {
         guard token == nil || token == api.client.token else { return }
         guard player != user || session != token else { return }
@@ -92,7 +110,7 @@ final class NPAdjustRuntime {
         reset()
         player = user
         session = token
-        if let user, revoke || withdrawals.pending(user) { report(consent: false) }
+        if let user, revoke || pendingRemoval(user) { report(consent: false) }
         if !revoke && token != nil { refresh() }
     }
 
@@ -150,7 +168,7 @@ final class NPAdjustRuntime {
         }
         guard let config else { return }
         revoke = !config.reportToServer
-        if let player, revoke || withdrawals.pending(player) { report(consent: false) }
+        if let player, revoke || pendingRemoval(player) { report(consent: false) }
         if !enabled {
             // Adjust 进程内只有一个实例。切换应用令牌必须重启，禁止新配置发给旧应用。
             if let startedToken, startedToken != config.appToken {
@@ -226,13 +244,21 @@ final class NPAdjustRuntime {
         guard !consent || (config?.reportToServer == true && !revoke),
               NicePlay.privacy.started, let token = session, !token.isEmpty,
               let player, !player.isEmpty, token == api.client.token else { return }
-        if consent && withdrawals.pending(player) { return }
-        let item = Report(version: remoteVersion, consent: consent, adid: consent ? identifier : "",
+        let purposeVersion = NicePlay.privacy.purposePolicy?.version
+        if consent {
+            guard purposeVersion != nil, !pendingRemoval(player) else { return }
+        } else {
+            guard withdrawals.pending(player) || binding.mayBeBound(player) else { return }
+            binding.pause(player)
+        }
+        let source = NicePlay.analytics.explicit(.adjust) ? "EXPLICIT" : "DEFAULT"
+        let item = Report(version: remoteVersion, consent: consent,
+                          purposeVersion: consent ? purposeVersion : nil, choiceSource: consent ? source : nil,
+                          adid: consent ? identifier : "",
                           fields: consent && config?.attribution == true ? labels : [:])
         if queuedReport == item || (queuedReport == nil && lastReport == item) { return }
         retry?.cancel()
         retry = nil
-        if !consent { withdrawals.mark(player) }
         lastReport = nil
         queuedReport = item
         reportGeneration += 1
@@ -250,25 +276,37 @@ final class NPAdjustRuntime {
             guard self.session == token, self.player == player, self.queuedReport == item,
                   self.api.client.token == token, !Task.isCancelled else { return }
             let authorized = consent && self.allowed && NicePlay.privacy.isTrackingAuthorized &&
-                NicePlay.analytics.adjustConsent && !self.revoke && !self.withdrawals.pending(player)
+                NicePlay.analytics.adjustConsent && !self.revoke && !self.pendingRemoval(player) &&
+                NicePlay.privacy.purposePolicy?.version == item.purposeVersion &&
+                (NicePlay.analytics.explicit(.adjust) ? "EXPLICIT" : "DEFAULT") == item.choiceSource
             if consent && !authorized {
                 self.stop()
                 self.revoke = true
-                self.withdrawals.mark(player)
                 self.report(consent: false)
                 return
             }
+            if consent && !self.binding.begin(player) { return }
             do {
                 try await self.api.reportAdjust(version: item.version, consent: item.consent, adid: item.adid,
-                                                labels: item.fields, expectedToken: token, trackingAuthorized: authorized)
+                                                labels: item.fields, expectedToken: token, trackingAuthorized: authorized,
+                                                purposeVersion: item.purposeVersion, choiceSource: item.choiceSource)
                 guard self.reportGeneration == generation, self.session == token,
                       self.api.client.token == token, self.player == player else { return }
                 self.lastReport = item
                 self.retryAttempt = 0
                 if !consent {
+                    self.binding.clear(player)
                     self.withdrawals.acknowledge(player)
                     if !self.revoke && self.allowed { self.refresh() }
                 }
+            } catch let rejection as NPError where consent && rejection.code == NPErrorCode.purposePolicyChanged {
+                guard self.reportGeneration == generation, self.session == token,
+                      self.api.client.token == token, self.player == player else { return }
+                // 只有明确拒绝才表示服务端已解绑。超时和格式错误仍按结果未知处理。
+                self.binding.clear(player)
+                self.stop()
+                self.revoke = true
+                NicePlay.purposePolicyRejected()
             } catch {
                 guard !consent, self.reportGeneration == generation, self.session == token,
                       self.api.client.token == token, self.player == player else { return }
@@ -278,7 +316,7 @@ final class NPAdjustRuntime {
                 self.retry = Task { @MainActor [weak self] in
                     do { try await Task.sleep(nanoseconds: delay) } catch { return }
                     guard let self, self.reportGeneration == generation, self.player == player,
-                          self.session == token, self.withdrawals.pending(player) else { return }
+                          self.session == token, self.pendingRemoval(player) else { return }
                     self.retry = nil
                     self.report(consent: false)
                 }

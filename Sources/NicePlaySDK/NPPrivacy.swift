@@ -18,6 +18,22 @@ public final class NPPrivacy {
     private var presentingConsent = false
     private var presentingTracking = false
     private weak var preferencesPage: NPPreferencesController?
+    private var currentPolicy: NPPurposePolicy?
+    private var promptTask: Task<Void, Never>?
+    private var promptGeneration: UInt64 = 0
+    private var lastPrompt: (owner: String, version: Int, agreement: Int, fields: Set<NPDataPurpose>)?
+    var purposePolicy: NPPurposePolicy? { currentPolicy.flatMap { $0.valid() ? $0 : nil } }
+
+    func applyPurposePolicy(_ next: NPPurposePolicy?) {
+        currentPolicy = next
+        NicePlay.ops.applyPurposePolicy(next)
+    }
+
+    /// 版本 0 表示没有有效在线策略。临时暂停不会改写玩家已保存的选择。
+    public var policyStatus: NPPrivacyPolicyStatus {
+        NPPrivacyPolicyStatus(policy: purposePolicy, opsStatus: NicePlay.ops.consentStatus,
+                              awaitingChoice: !NicePlay.analytics.undecided.isEmpty)
+    }
     var started = false
 
     /// 协议同意状态变了。参数表示是不是玩家刚同意了协议（false 是只改了推送同意）。SDK 用它记事件、同步给服务器。
@@ -30,7 +46,10 @@ public final class NPPrivacy {
     }
 
     /// 广告需要包内有效的 AdMob 应用 ID。启用 UMP 时还需要本轮更新成功且允许请求。
-    public var canRequestAds: Bool { policy(firebase: false, adjust: false).canRequestAds }
+    public var canRequestAds: Bool {
+        purposePolicy != nil && NicePlay.initConfig.ads.matchesInstalledApp &&
+            policy(firebase: false, adjust: false).canRequestAds
+    }
 
     func policy(firebase: Bool, adjust: Bool, diagnostics: Bool = false) -> NPStartupPolicy {
         NPStartupPolicy(started: started, agreementAccepted: isAgreementAccepted, umpRequired: config.consentEnabled,
@@ -98,7 +117,9 @@ public final class NPPrivacy {
 
     /// 走 Google 的数据使用同意流程：需要时弹出同意表单，不需要时直接结束。任何失败都不阻塞游戏。
     public func requestConsent(from presenter: UIViewController? = nil) async {
-        guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID,
+              NicePlay.initConfig.ads.matchesInstalledApp, config.consentEnabled, isAgreementAccepted,
+              preferencesPage == nil, purposePolicy != nil else { return }
         presentingConsent = true
         defer { presentingConsent = false }
         consentGeneration += 1
@@ -118,7 +139,7 @@ public final class NPPrivacy {
                 guard generation == consentGeneration else { return }
                 umpUpdated = true
             } catch {
-                NPLog.d("Consent form: \(error.localizedDescription)")
+                NPLog.d("UMP form failed, code \((error as NSError).code)")
             }
         }
         onConsentChanged?()
@@ -143,7 +164,7 @@ public final class NPPrivacy {
         guard purpose.canPromptTracking(enabled: config.attEnabled, configured: analytics.runtime.hasTrackingPurpose,
                                         foreground: UIApplication.shared.applicationState == .active,
                                         undecided: ATTrackingManager.trackingAuthorizationStatus == .notDetermined,
-                                        busy: presentingConsent || presentingTracking || Task.isCancelled,
+                                        busy: presentingConsent || presentingTracking || preferencesPage != nil || Task.isCancelled,
                                         usage: Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") as? String) else { return false }
         presentingTracking = true
         defer { presentingTracking = false }
@@ -152,17 +173,69 @@ public final class NPPrivacy {
         return analytics.runtime.hasTrackingPurpose && policy(firebase: false, adjust: analytics.adjustConsent).adjust
     }
 
-    /// 未登录时返回该宿主的初始界面值，登录后读取当前玩家偏好。实际采集仍受系统和服务端限制。
+    /// 未登录时不预选，登录后读取当前玩家偏好。实际采集仍受地区、系统和服务端限制。
     public var preferences: NPPrivacyPreferences { NicePlay.analytics.preferences }
+
+    /// 宿主首次配置 Firebase 前读取当前许可，不能只看玩家开关。
+    public var mayConfigureFirebase: Bool {
+        let effective = policy(firebase: NicePlay.analytics.firebaseConsent, adjust: false,
+                               diagnostics: NicePlay.analytics.diagnosticsConsent)
+        return effective.firebase || effective.diagnostics
+    }
 
     /// 仅当前已完成启动流程的在线玩家可以保存。保存本地选择后，运营统计仍须等服务端确认。
     public func setPreferences(_ value: NPPrivacyPreferences) throws {
         guard NicePlay.preferenceUser != nil else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
         guard NicePlay.analytics.save(value) else { throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed")) }
+        showPendingHint()
+    }
+
+    private func showPendingHint() {
+        switch NicePlay.ops.consentStatus {
+        case "grant_pending": NPToast.show(NPStrings.get("data_pending"))
+        case "reconfirmation_required": NPToast.show(NPStrings.get("data_reconfirm"))
+        case "revoke_pending": NPToast.show(NPStrings.get("data_withdrawal"))
+        case "incompatible": NPToast.show(NPStrings.get("data_incompatible"))
+        case "disabled", "policy_required": NPToast.show(NPStrings.get("data_paused"))
+        default: break
+        }
+    }
+
+    /// 登录回调优先；可选用途随后单独询问，允许拒绝或下滑取消，均不阻塞基础功能。
+    func offerPendingChoices() {
+        guard promptTask == nil, let user = NicePlay.preferenceUser, let policy = purposePolicy else { return }
+        let fields = NicePlay.analytics.undecided
+        guard !fields.isEmpty else { return }
+        if let lastPrompt, lastPrompt.owner == user.userId, lastPrompt.version == policy.version,
+           lastPrompt.agreement == config.agreementVersion, lastPrompt.fields == fields { return }
+        promptGeneration &+= 1
+        let generation = promptGeneration
+        promptTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if generation == self.promptGeneration { self.promptTask = nil } }
+            for _ in 0..<6 {
+                do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+                guard NicePlay.preferenceUser?.token == user.token, self.purposePolicy == policy,
+                      NicePlay.analytics.undecided == fields else { return }
+                guard UIApplication.shared.applicationState == .active, !self.presentingConsent,
+                      !self.presentingTracking, self.preferencesPage == nil,
+                      let host = NPDialogs.topViewController(), !host.isBeingPresented,
+                      !host.isBeingDismissed, host.presentedViewController == nil,
+                      host.viewIfLoaded?.window != nil else { continue }
+                self.lastPrompt = (user.userId, policy.version, self.config.agreementVersion, fields)
+                do { try await self.editPreferences(from: host, asked: fields) }
+                catch { NPToast.show(NPStrings.get("data_save_failed")) }
+                return
+            }
+        }
     }
 
     /// 打开 SDK 四项偏好设置。关闭时返回，取消不写入。独立于 Google UMP 表单。
     public func showPreferences(from presenter: UIViewController? = nil) async throws {
+        try await editPreferences(from: presenter, asked: nil)
+    }
+
+    private func editPreferences(from presenter: UIViewController?, asked: Set<NPDataPurpose>?) async throws {
         guard let user = NicePlay.preferenceUser else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
         guard preferencesPage == nil, !presentingConsent, !presentingTracking,
               let host = NPDialogs.top(from: presenter), host.viewIfLoaded?.window != nil,
@@ -171,8 +244,13 @@ public final class NPPrivacy {
         }
         let initial = preferences
         let version = config.agreementVersion
-        let selection: NPPrivacyPreferences? = await withCheckedContinuation { continuation in
-            let page = NPPreferencesController(initial) { continuation.resume(returning: $0) }
+        let initialPolicy = purposePolicy
+        let blocked = Set(NPDataPurpose.allCases.filter { (initialPolicy?.rule($0) ?? .off) == .off })
+        let status = NicePlay.ops.consentStatus
+        let selection: NPPreferencesController.Selection? = await withCheckedContinuation { continuation in
+            let page = NPPreferencesController(initial, asked: asked, blocked: blocked, opsStatus: status) {
+                continuation.resume(returning: $0)
+            }
             let navigation = UINavigationController(rootViewController: page)
             navigation.modalPresentationStyle = .pageSheet
             preferencesPage = page
@@ -182,17 +260,33 @@ public final class NPPrivacy {
         guard let selection else { return }
         // 弹窗期间可能切号、更新协议或收到运营统计拒绝，不能用旧快照重新开启。
         guard NicePlay.preferenceUser?.userId == user.userId, NicePlay.preferenceUser?.token == user.token,
-              config.agreementVersion == version, preferences == initial else {
+              config.agreementVersion == version,
+              (purposePolicy == initialPolicy ||
+                (initialPolicy.map { purposePolicy?.sameRules(as: $0) == true } ?? false)),
+              preferences == initial, asked == nil || NicePlay.analytics.undecided == asked else {
             throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed"))
         }
-        try setPreferences(selection)
+        // 用户主动切换后又回到相同的值，仍是一次选择。未触碰的默认项不因此成为主动开启。
+        let submitted = asked ?? selection.touched.union(NicePlay.analytics.undecided)
+        guard NicePlay.analytics.save(selection.value, asked: submitted) else {
+            throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed"))
+        }
+        showPendingHint()
     }
 
-    func closePreferences() { preferencesPage?.cancel() }
+    func closePreferences() {
+        promptGeneration &+= 1
+        promptTask?.cancel()
+        promptTask = nil
+        preferencesPage?.cancel()
+        lastPrompt = nil
+    }
 
     /// 重新打开数据使用同意的设置。放在游戏设置界面的“隐私设置”按钮上。
     public func showPrivacyOptions(from presenter: UIViewController? = nil) async {
-        guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID, config.consentEnabled, isAgreementAccepted else { return }
+        guard !presentingTracking, !presentingConsent, NPStartupPolicy.hasAdMobAppID,
+              NicePlay.initConfig.ads.matchesInstalledApp, config.consentEnabled, isAgreementAccepted,
+              preferencesPage == nil else { return }
         presentingConsent = true
         defer { presentingConsent = false }
         consentGeneration += 1
@@ -206,7 +300,7 @@ public final class NPPrivacy {
             guard generation == consentGeneration else { return }
             umpUpdated = previouslyUpdated
         } catch {
-            NPLog.d("Privacy options: \(error.localizedDescription)")
+            NPLog.d("UMP options failed, code \((error as NSError).code)")
         }
         onConsentChanged?()
     }

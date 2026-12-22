@@ -290,19 +290,34 @@ final class NPTapView: UIControl {
 enum NPToast {
     private static weak var current: UIView?
 
-    static func show(_ text: String, seconds: Double = 2.2) {
+    static func showSupport(_ id: String, message: String? = nil) {
+        let text = [message, NPStrings.get("support_id", id), NPStrings.get("support_copy")].compactMap { $0 }
+        show(text.joined(separator: "\n"), seconds: 6, supportId: id)
+    }
+
+    static func show(_ text: String, seconds: Double = 2.2, supportId: String? = nil) {
         guard let window = NPDialogs.topViewController()?.view.window else { return }
         current?.removeFromSuperview()
         let label = NPTheme.label(text, size: 12, color: .white)
         label.textAlignment = .center
-        let box = UIView()
+        label.numberOfLines = 0
+        let box = UIControl()
         box.backgroundColor = NPTheme.ink
         box.layer.cornerRadius = npu(8)
         box.layer.shadowColor = UIColor.black.cgColor
         box.layer.shadowOpacity = 0.2
         box.layer.shadowRadius = 6
         box.layer.shadowOffset = CGSize(width: 0, height: 4)
-        box.isUserInteractionEnabled = false
+        box.isUserInteractionEnabled = supportId != nil
+        if let supportId {
+            box.isAccessibilityElement = true
+            box.accessibilityLabel = text
+            box.accessibilityTraits = .button
+            box.addAction(UIAction { _ in
+                guard NicePlay.latestSupport?.traceId == supportId else { return }
+                _ = NicePlay.copySupportId()
+            }, for: .touchUpInside)
+        }
         box.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(label)

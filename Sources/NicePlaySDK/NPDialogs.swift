@@ -62,7 +62,11 @@ enum NPDialogs {
     /// 用提示条显示一条错误。玩家自己取消的不提示。
     static func toast(from presenter: UIViewController?, _ error: NPError) async {
         if error.isCancelled { return }
-        NPToast.show(NPStrings.message(for: error), seconds: 3.5)
+        if let support = NicePlay.latestSupport, support.stage == "LOGIN", support.code == "SDK_\(error.code)" {
+            NPToast.showSupport(support.traceId, message: NPStrings.message(for: error))
+        } else {
+            NPToast.show(NPStrings.message(for: error), seconds: 3.5)
+        }
     }
 }
 
@@ -597,6 +601,9 @@ final class NPLoginController: NPSheetController {
             column.setCustomSpacing(npu(8), after: button)
         }
         column.addArrangedSubview(NPTapView.cta(NPStrings.loginLabel(NPAuthType.guest), .quiet) { [weak self] in self?.finish(NPAuthType.guest) })
+        if let info = NicePlay.latestSupport, ["LOGIN", "INIT"].contains(info.stage) {
+            column.addArrangedSubview(NPTapView.cta(NPStrings.get("support_copy"), .quiet) { _ = NicePlay.copySupportId() })
+        }
     }
 
     private func finish(_ authType: String?) {

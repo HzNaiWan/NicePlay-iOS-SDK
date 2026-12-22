@@ -157,6 +157,39 @@ public struct NPAdjustWithdrawals {
     }
 }
 
+/// 区分临时解除服务端绑定与玩家撤回。只持久化按玩家摘要隔离的状态，不保存设备或归因数据。
+public struct NPAdjustBinding {
+    private let store: NPStore
+    public init(store: NPStore) { self.store = store }
+
+    private func key(_ player: String) -> String {
+        "np.adjust.binding." + NPSigner.sha256Hex(Data(player.utf8))
+    }
+
+    public func mayBeBound(_ player: String) -> Bool {
+        !player.isEmpty && store.string(key(player)) != nil
+    }
+
+    public func awaitingRemoval(_ player: String) -> Bool {
+        !player.isEmpty && store.string(key(player)) == "paused"
+    }
+
+    /// 网络超时也可能已写入。发出前先记录标志，不能确认落盘时拒绝新绑定。
+    public func begin(_ player: String) -> Bool {
+        guard !player.isEmpty, !awaitingRemoval(player) else { return false }
+        store.set(key(player), "bound")
+        return store.string(key(player)) == "bound"
+    }
+
+    public func pause(_ player: String) {
+        if mayBeBound(player) { store.set(key(player), "paused") }
+    }
+
+    public func clear(_ player: String) {
+        if !player.isEmpty { store.set(key(player), nil) }
+    }
+}
+
 /// 在现有游戏/环境分区保存最近的去重摘要，不写原始订单号。
 public struct NPAdjustDedup {
     private let store: NPStore

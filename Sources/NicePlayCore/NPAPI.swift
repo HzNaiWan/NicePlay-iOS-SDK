@@ -8,7 +8,7 @@ public final class NPAPI: @unchecked Sendable {
         self.client = client
     }
 
-    public func initConfig() async throws -> NPInitConfig { NPInitConfig(raw: try object(await client.call("POST", "/init", body: [:]))) }
+    public func initConfig(trace: NPRequestTrace? = nil) async throws -> NPInitConfig { NPInitConfig(raw: try object(await client.call("POST", "/init", body: [:], trace: trace))) }
 
     /// 只接受已绑定的登录会话。撤回消息不包含设备或归因字段。
     public func reportAdjust(version: Int, consent: Bool, adid: String?, labels: [String: String],
@@ -18,11 +18,20 @@ public final class NPAPI: @unchecked Sendable {
     }
 
     public func reportAdjust(version: Int, consent: Bool, adid: String?, labels: [String: String],
-                             expectedToken: String, trackingAuthorized: Bool) async throws {
+                             expectedToken: String, trackingAuthorized: Bool, purposeVersion: Int? = nil,
+                             choiceSource: String? = nil) async throws {
         let permitted = consent && trackingAuthorized
         guard version > 0 || (!permitted && version == 0) else { throw NPError(NPErrorCode.badResponse, "Invalid attribution version") }
         var body: [String: Any] = ["consent": permitted, "version": version]
         if permitted {
+            if purposeVersion != nil || choiceSource != nil {
+                guard let purposeVersion, purposeVersion > 0, purposeVersion <= Int32.max,
+                      let choiceSource, ["DEFAULT", "EXPLICIT"].contains(choiceSource) else {
+                    throw NPError(NPErrorCode.badRequest, "Invalid attribution policy")
+                }
+                body["purposeVersion"] = purposeVersion
+                body["choiceSource"] = choiceSource
+            }
             body["attAuthorized"] = true
             guard let adid, NPAdjustPolicy.validAdid(adid) else {
                 throw NPError(NPErrorCode.badResponse, "Invalid attribution identifier")
@@ -30,7 +39,14 @@ public final class NPAPI: @unchecked Sendable {
             body["adid"] = adid.lowercased()
             for (key, value) in NPAdjustPolicy.labels(labels) { body[key] = value }
         }
-        try await client.call("POST", "/analytics/adjust", body: body, requireLogin: true, expectedToken: expectedToken)
+        let acknowledged = try await client.call("POST", "/analytics/adjust", body: body, requireLogin: true,
+                                                  expectedToken: expectedToken)
+        if permitted, NPAdjustPolicy.boolean(acknowledged) == false {
+            throw NPError(NPErrorCode.purposePolicyChanged, "Purpose policy changed")
+        }
+        guard NPAdjustPolicy.boolean(acknowledged) == true else {
+            throw NPError(NPErrorCode.badResponse, "Attribution not acknowledged")
+        }
     }
 
     // MARK: 账号
@@ -79,10 +95,23 @@ public final class NPAPI: @unchecked Sendable {
     // MARK: 支付
     public func payChannels() async throws -> [String] { try await client.call("GET", "/pay/channels") as? [String] ?? [] }
 
-    public func products() async throws -> [NPProduct] { (try await client.call("GET", "/pay/products") as? [JSON] ?? []).map { NPProduct(json: $0) } }
+    private func malformedStore(_ trace: NPRequestTrace) -> NPError {
+        client.support.record(.products, code: .sdk(NPErrorCode.badResponse), traceId: trace.id)
+        return NPError(NPErrorCode.badResponse, "Unexpected store response")
+    }
 
-    public func createOrder(payChannel: String, _ request: NPPurchaseRequest, expectedToken: String? = nil) async throws -> NPOrderTicket {
-        NPOrderTicket(json: try object(await client.call("POST", "/pay/order/create", body: request.toJSON(payChannel: payChannel), requireLogin: true, expectedToken: expectedToken)))
+    public func products(trace: NPRequestTrace? = nil) async throws -> [NPProduct] {
+        let attempt = trace ?? NPRequestTrace()
+        let raw = try await client.call("GET", "/pay/products", trace: attempt)
+        guard let items = raw as? [JSON], items.allSatisfy({
+            guard let code = $0["productCode"] as? String else { return false }
+            return !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { throw malformedStore(attempt) }
+        return items.map { NPProduct(json: $0) }
+    }
+
+    public func createOrder(payChannel: String, _ request: NPPurchaseRequest, expectedToken: String? = nil, trace: NPRequestTrace? = nil) async throws -> NPOrderTicket {
+        NPOrderTicket(json: try object(await client.call("POST", "/pay/order/create", body: request.toJSON(payChannel: payChannel), requireLogin: true, expectedToken: expectedToken, trace: trace)))
     }
 
     /// 提交 App Store 的交易 ID（StoreKit 2 的 `Transaction.id`）。补单、恢复购买时 `orderId` 传 nil。
@@ -98,7 +127,15 @@ public final class NPAPI: @unchecked Sendable {
 
     public func orderStatus(orderId: String) async throws -> NPOrder { NPOrder(json: try object(await client.call("GET", "/pay/order/status?orderId=" + enc(orderId), requireLogin: true))) }
 
-    public func entitlements() async throws -> [String] { try await client.call("GET", "/pay/entitlements", requireLogin: true) as? [String] ?? [] }
+    public func entitlements() async throws -> [String] {
+        let attempt = NPRequestTrace()
+        let raw = try await client.call("GET", "/pay/entitlements", requireLogin: true, trace: attempt)
+        guard let items = raw as? [String],
+              items.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw malformedStore(attempt)
+        }
+        return items
+    }
 
     // MARK: 广告、监控
     public func adRewardStatus(rewardId: String) async throws -> NPAdRewardStatus {

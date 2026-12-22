@@ -4,11 +4,14 @@ import Foundation
 struct NPDiagnosticsScope: Equatable {
     private(set) var owner: String?
     private var revision: UInt64 = 0
+    private var policy: NPPurposePolicy?
 
     init() {}
 
-    mutating func update(_ token: String?) -> Bool {
-        guard revision == 0 || token != owner else { return false }
+    mutating func update(_ token: String?, policy next: NPPurposePolicy? = nil) -> Bool {
+        let samePolicy = policy == next || (next.map { policy?.sameRules(as: $0) == true } ?? false)
+        policy = next
+        guard revision == 0 || token != owner || !samePolicy else { return false }
         revision &+= 1
         owner = token
         return true
@@ -16,7 +19,8 @@ struct NPDiagnosticsScope: Equatable {
 
     func permits(_ client: NPClient) -> Bool {
         // 独立使用 Core 时保留原行为。移动 SDK 在初始化时即进入受管模式。
-        revision == 0 || (owner?.isEmpty == false && owner == client.token)
+        revision == 0 || (owner?.isEmpty == false && owner == client.token &&
+            (policy == nil || (policy?.rule(.diagnostics) ?? .off) != .off))
     }
 }
 
@@ -42,9 +46,9 @@ public final class NPErrorReporter: @unchecked Sendable {
     private var queue = [[String: Any]]()
     private var scope = NPDiagnosticsScope()
 
-    public func setDiagnosticsOwner(_ token: String?) {
+    public func setDiagnosticsOwner(_ token: String?, policy: NPPurposePolicy? = nil) {
         lock.lock(); defer { lock.unlock() }
-        if scope.update(token) { queue.removeAll() }
+        if scope.update(token, policy: policy) { queue.removeAll() }
     }
 
     public init(api: NPAPI, appVersion: String, deviceModel: String, osVersion: String) {
@@ -54,13 +58,14 @@ public final class NPErrorReporter: @unchecked Sendable {
         self.osVersion = osVersion
     }
 
-    public func add(type: String, code: String, message: String?, detail: String? = nil) {
+    public func add(type: String, code: String, message: String?, detail: String? = nil, traceId: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         guard scope.permits(api.client) else { return }
-        let entry: [String: Any] = [
+        var entry: [String: Any] = [
             "type": type, "code": String(code.prefix(64)), "message": String(NPRedactor.redact(message).prefix(500)),
             "detail": String(NPRedactor.redact(detail).prefix(4000)), "clientTime": api.client.serverNow(),
         ]
+        if let traceId, NPRequestTrace.valid(traceId) { entry["traceId"] = traceId }
         if queue.count >= NPErrorReporter.maxQueue { queue.removeFirst() }
         queue.append(entry)
     }
