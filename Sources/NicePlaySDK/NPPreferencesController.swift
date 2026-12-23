@@ -107,12 +107,17 @@ final class NPPreferencesController: NPOverlayController {
         title.textAlignment = .center
         title.accessibilityTraits = .header
         stack.addArrangedSubview(title)
+        let alignment: NSTextAlignment = stack.semanticContentAttribute == .forceRightToLeft ? .right : .left
         func note(_ key: String) {
-            stack.addArrangedSubview(NPTheme.label(text(key), size: 13, color: NPTheme.muted))
+            let label = NPTheme.label(text(key), size: 13, color: NPTheme.muted)
+            label.textAlignment = alignment
+            stack.addArrangedSubview(label)
         }
         if asking {
             if summary && rows.count == NPDataPurpose.allCases.count {
-                stack.addArrangedSubview(NPTheme.label(text("data_ask"), size: 14, color: NPTheme.ink))
+                let prompt = NPTheme.label(text("data_ask"), size: 14, color: NPTheme.ink)
+                prompt.textAlignment = alignment
+                stack.addArrangedSubview(prompt)
             }
             note("data_note")
         } else {
@@ -166,9 +171,14 @@ final class NPPreferencesController: NPOverlayController {
         ])
         lines.axis = .vertical
         lines.spacing = npu(3)
-        let arrow = UIImageView(image: UIImage(systemName: "chevron.forward"))
+        let rtl = stack.semanticContentAttribute == .forceRightToLeft
+        for case let label as UILabel in lines.arrangedSubviews {
+            label.textAlignment = rtl ? .right : .left
+        }
+        let arrow = UIImageView(image: UIImage(systemName: rtl ? "chevron.left" : "chevron.right"))
         arrow.tintColor = blue
         arrow.setContentHuggingPriority(.required, for: .horizontal)
+        arrow.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [lines, arrow])
         row.semanticContentAttribute = stack.semanticContentAttribute
         row.spacing = npu(8)
@@ -196,7 +206,13 @@ final class NPPreferencesController: NPOverlayController {
             toggle.accessibilityLabel = fieldText(field)
             toggle.tag = index
             toggle.addTarget(self, action: #selector(change(_:)), for: .valueChanged)
+            // Keep the full system control inside its row even for long translations.
+            toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
+            toggle.setContentHuggingPriority(.required, for: .horizontal)
             let label = NPTheme.label(fieldText(field), size: 13, color: NPTheme.ink)
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            label.textAlignment = stack.semanticContentAttribute == .forceRightToLeft ? .right : .left
             label.isAccessibilityElement = false
             let row = UIStackView(arrangedSubviews: [label, toggle])
             row.semanticContentAttribute = stack.semanticContentAttribute
