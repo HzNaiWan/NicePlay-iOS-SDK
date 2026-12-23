@@ -129,6 +129,11 @@ enum NPDevice {
 
 /// 每次展示时解析文案，允许游戏在同一进程中切换语言。
 enum NPStrings {
+    static func preference(_ key: String, region: String?) -> String {
+        let language = NPLanguage.privacyLanguage(region)
+        return NPStringTable.all[language]?[key] ?? NPStringTable.all["en"]?[key] ?? key
+    }
+
     private static var table: [String: String] {
         NPStringTable.all[NPDevice.languages.tableKey] ?? [:]
     }

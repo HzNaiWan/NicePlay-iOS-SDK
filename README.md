@@ -1,8 +1,16 @@
-# NICEPLAY iOS SDK 0.3.11
+# NICEPLAY iOS SDK 0.3.12
 
 ## 客户端升级范围
 
-**0.3.11** 由 SDK 按后台地区策略管理四项隐私偏好。先确认 `/sdk/client/v1/init` 返回 `purposePolicy`，服务端已支持 `/ops/default-consent`、带策略版本的运营票据和 `/log/startup`，再整体升级客户端。请把游戏设置中的入口接到 SDK 隐私偏好页，移除启动或登录时写入固定开关值的代码。首次初始化时传入游戏语言，留空跟随设备。
+**0.3.12** 由 SDK 按后台地区策略管理四项隐私偏好。先确认 `/sdk/client/v1/init` 返回 `purposePolicy`，服务端已支持 `/ops/default-consent`、带策略版本的运营票据和 `/log/startup`，再整体升级客户端。请把游戏设置中的入口接到 SDK 隐私偏好页，移除启动或登录时写入固定开关值的代码。首次初始化时传入游戏语言，留空跟随设备。
+
+### 隐私偏好弹窗与地区语言
+
+在线初始化、启动协议和登录完成后，SDK 只询问仍待选择的用途。首屏显示用途摘要，玩家点「全部允许」或「全部拒绝」一次即可完成，也可以点「按项选择」后保存。取消不提交。已拒绝、无需询问或被禁用的用途不随批量按钮改变。拒绝不影响登录、游戏和购买。不得用预填布尔值代替玩家操作。
+
+隐私偏好弹窗和设置页使用当次有效 `purposePolicy.region`，由服务端识别，游戏无需传地区。CN 用简体中文，TW、HK、MO 用繁体中文，JP、KR、TH、VN、ID 分别用日语、韩语、泰语、越南语和印尼语。AE、BH、DZ、EG、IQ、JO、KW、LB、LY、MA、MR、OM、PS、QA、SA、SD、SY、TN、YE 使用阿拉伯语。SG、未适配和未知地区用英语。策略缺失或过期时暂停新授权。其余 SDK 界面仍优先使用游戏指定语言，其次是设备支持的语言，最后用英语。语言不会改变用途许可。
+
+保留游戏设置中的 `try await NicePlay.privacy.showPreferences()` 入口供玩家随时调整。不要重复弹出游戏自绘授权框。广告同意表单与 iOS 跟踪授权各自生效，偏好已保存不能证明第三方已开始采集。升级时验证首次选择、按项撤回、重新启动、换号和跨地区重新初始化。
 
 0.3.8 可继续现有初始化、登录和运营埋点联调。后台订单对账、留存分母和数据质量提示由服务端提供，不要求更换 SDK。
 
@@ -56,7 +64,7 @@ if NicePlay.ops.status == "ready" {
 
 ## 预编译包接入
 
-将 `NicePlaySDK-0.3.11.zip` 解压到新目录，在根目录执行 `shasum -a 256 -c SHA256SUMS`。以下两种方式任选一种，使用同一解压目录内配套的依赖锁。
+将 `NicePlaySDK-0.3.12.zip` 解压到新目录，在根目录执行 `shasum -a 256 -c SHA256SUMS`。以下两种方式任选一种，使用同一解压目录内配套的依赖锁。
 
 - SwiftPM 添加解压根目录的本地包，选择产品 `NicePlaySDK`。保留 `SPM/NicePlaySDK.xcframework`、`SPM/Package.resolved` 和 `Link/Dependencies.swift`。验证示例时在 `Demo` 目录执行 `xcodegen generate --spec project.yml`，打开生成的工程。
 - CocoaPods 在宿主 target 下用 `pod 'NicePlaySDK', :path => '../NicePlayBinary'` 指向解压根目录。按 `Demo/Podfile.example` 合并静态链接和三方依赖设置。验证示例时在全新解压的 `Demo` 目录执行 `xcodegen generate --spec project.cocoapods.yml`、`cp Podfile.example Podfile` 和 `pod install`，打开生成的工作区。

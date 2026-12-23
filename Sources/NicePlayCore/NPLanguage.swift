@@ -2,6 +2,22 @@ import Foundation
 
 /// 游戏语言只影响 SDK 的文案与请求。地区、系统语言和宿主 Bundle 均保持原状。
 public final class NPLanguage: @unchecked Sendable {
+    /// Only the privacy preference sheet uses the current online policy's region.
+    public static func privacyLanguage(_ region: String?) -> String {
+        switch region {
+        case "CN": return "zh-Hans"
+        case "TW", "HK", "MO": return "zh-Hant"
+        case "JP": return "ja"
+        case "KR": return "ko"
+        case "TH": return "th"
+        case "VN": return "vi"
+        case "ID": return "id"
+        case "AE", "BH", "DZ", "EG", "IQ", "JO", "KW", "LB", "LY", "MA", "MR", "OM",
+             "PS", "QA", "SA", "SD", "SY", "TN", "YE": return "ar"
+        default: return "en"
+        }
+    }
+
     private struct Selection {
         let tag: String
         let key: String
