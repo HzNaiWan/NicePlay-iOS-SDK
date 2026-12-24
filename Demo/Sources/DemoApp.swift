@@ -10,7 +10,7 @@ enum DemoConfig {
     static let baseURL = "https://api.niceplay.net"
     static let appId = "10001"
     static let appKey = "bb6c943fcd3e47cfb1522ae995ca8d5b"
-    static let googleClientID = ""
+    static let googleClientID = "982113317897-o8cegvujorbq50oe7s2gkgp7hg8jj70c.apps.googleusercontent.com"
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {

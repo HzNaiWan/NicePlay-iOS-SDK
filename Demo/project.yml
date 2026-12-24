@@ -18,7 +18,7 @@ targets:
         product: NicePlaySDK
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.niceplay.demo.ios
+        PRODUCT_BUNDLE_IDENTIFIER: com.runeplay.e2e
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
@@ -49,17 +49,17 @@ targets:
         FacebookAdvertiserIDCollectionEnabled: false
         NSUserTrackingUsageDescription: We use tracking to measure which ads led to installs and purchases.
         # Facebook：应用编号、客户端令牌
-        FacebookAppID: "0000000000000000"
-        FacebookClientToken: "00000000000000000000000000000000"
+        FacebookAppID: "1915583052962062"
+        FacebookClientToken: "76a787598b451e0b37fcab0b20c98c67"
         FacebookDisplayName: NicePlay Demo
         # TikTok：客户端 Key
-        TikTokClientKey: "aw0000000000000000"
-        LSApplicationQueriesSchemes: [fbapi, fb-messenger-share-api, tiktokopensdk, tiktoksharesdk, snssdk1180, snssdk1233]
+        TikTokClientKey: "sbawlxg9hiewq0ltsn"
+        LSApplicationQueriesSchemes: [fbapi, fbauth2, fb-messenger-share-api, tiktokopensdk, tiktoksharesdk, snssdk1180, snssdk1233]
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               # Google：iOS 客户端 ID 倒过来写
-              - com.googleusercontent.apps.000000000000-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+              - com.googleusercontent.apps.982113317897-o8cegvujorbq50oe7s2gkgp7hg8jj70c
               # Facebook：fb + 应用编号
-              - fb0000000000000000
+              - fb1915583052962062
               # TikTok：客户端 Key
-              - aw0000000000000000
+              - sbawlxg9hiewq0ltsn
