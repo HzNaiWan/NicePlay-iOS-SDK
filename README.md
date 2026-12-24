@@ -170,7 +170,7 @@ do {
 - `start` 还在进行时就调 `login` 也可以：这次登录会等 `start` 成功后自动继续（`start` 失败则抛同样的错误）。
 - `user.loginReason`（`NPLoginReason`）：`login` 首次登录、`auto` 自动登录、`switched` 换了玩家（游戏要按新玩家重新进服）、`resync` 离线游客补登录（不用重新进服）。绑定、解绑不再触发 `onLogin`，改为 `onBindingsChanged`。
 - 检查 `user.offline`。离线游客的 `userId` 可能为空。首次离线时可使用 `NicePlay.guestId` 临时区分存档，补登录后核对原账号再同步。
-- 游戏设置界面放一个“账号”按钮调 `NicePlay.showAccountCenter()`：界面上叫“通行证”，绑定和解绑第三方账号、切换账号、退出、注销、隐私设置、协议、客服都在里面。示例应用里的“界面预览”按钮可以用假数据查看每个界面。
+- 游戏设置界面放一个“账号”按钮调 `NicePlay.showAccountCenter()`：界面上叫“通行证”，绑定和解绑第三方账号、切换账号、退出、注销、隐私设置、协议、客服都在里面。
 - 想自己做界面：`NicePlay.login(with: NPAuthType.apple)`、`NicePlay.bind(_:)`、`NicePlay.switchAccount(switchTicket:)`、`NicePlay.unbind(_:)`、`NicePlay.logout()`、`NicePlay.deleteAccount()`、`NicePlay.cancelAccountDeletion()`。
 - **注销冷静期**：后台“隐私合规”里配了冷静期天数时，`deleteAccount()` 返回的 `deleted` 为 false，账号在 `deleteAt` 才正式注销；玩家期内用 `login`、`showLogin` 重新登录，SDK 会问他是否保留账号。
 - **角色上报**：创建角色、进入游戏、升级、退出时调 `try await NicePlay.reportRole(NPRoleEvent.enter, role: NPRole(roleId: "角色ID", roleName: "名字", serverId: "1", level: 12))`。角色显示在后台玩家详情里；之后下单没填角色时 SDK 自动补上。没网时先存本地，联网补报。
