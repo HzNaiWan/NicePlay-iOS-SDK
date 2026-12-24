@@ -108,12 +108,12 @@ enum NPAuthProviders {
 
     // MARK: Facebook
 
-    /// 一律用 Facebook 的“受限登录”：返回一个身份令牌交给服务器校验，不依赖玩家是否允许跟踪。
-    /// （普通登录在玩家拒绝跟踪时拿到的访问令牌不能用于服务器校验。）
+    /// 登录和绑定共用此入口，只读取当前 ATT 状态，不触发授权弹窗。
     private static func facebook(_ presenter: UIViewController) async throws -> NPCredential {
         guard facebookStarted else { throw NPError(NPErrorCode.provider, "FACEBOOK: login not configured") }
         let nonce = NPClient.randomHex(16)
-        guard let configuration = LoginConfiguration(permissions: ["public_profile"], tracking: .limited, nonce: nonce) else {
+        let useClassic = NicePlay.privacy?.isTrackingAuthorized == true
+        guard let configuration = LoginConfiguration(permissions: ["public_profile"], tracking: useClassic ? .enabled : .limited, nonce: nonce) else {
             throw NPError(NPErrorCode.provider, "FACEBOOK: invalid login configuration")
         }
         return try await withCheckedThrowingContinuation { continuation in
@@ -123,9 +123,12 @@ enum NPAuthProviders {
                     continuation.resume(throwing: NPError(NPErrorCode.cancelled, "Cancelled"))
                 case .failed(let error):
                     continuation.resume(throwing: NPError(NPErrorCode.provider, "FACEBOOK: \((error as NSError).code) \(error.localizedDescription)"))
-                case .success:
-                    if let token = AuthenticationToken.current?.tokenString, !token.isEmpty {
-                        continuation.resume(returning: NPCredential(authType: NPAuthType.facebook, idToken: token, nonce: nonce))
+                case .success(_, _, let accessToken):
+                    if useClassic, let token = accessToken?.tokenString, !token.isEmpty {
+                        continuation.resume(returning: NPCredential(authType: NPAuthType.facebook, accessToken: token))
+                    } else if let token = AuthenticationToken.current, token.nonce == nonce, !token.tokenString.isEmpty {
+                        // 受限登录或 Meta 自动降级时，只接受本次授权的身份令牌。
+                        continuation.resume(returning: NPCredential(authType: NPAuthType.facebook, idToken: token.tokenString, nonce: nonce))
                     } else {
                         continuation.resume(throwing: NPError(NPErrorCode.provider, "Facebook returned no authentication token"))
                     }
