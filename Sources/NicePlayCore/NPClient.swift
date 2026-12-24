@@ -13,6 +13,12 @@ public struct NPConfig {
     public var deviceId = ""
     public var country = ""
     public var language = "en"
+    var networkLogger: NPNetworkLogger?
+    #if SWIFT_PACKAGE
+    package mutating func enableNetworkLogging() { networkLogger = NPNetworkLogger() }
+    #else
+    mutating func enableNetworkLogging() { networkLogger = NPNetworkLogger() }
+    #endif
 
     public init(baseURL: String, appId: String, appKey: String) {
         precondition(baseURL.hasPrefix("https://") || baseURL.hasPrefix("http://"), "baseURL must start with http:// or https://")
@@ -127,7 +133,9 @@ public final class NPClient: @unchecked Sendable {
             timeOffsetMillis = outcome.serverTime - clock()
             // 携带 ADID 的请求不能由通用网络层原样重放。让归因层用当前授权重新构造请求。
             if path == "/analytics/adjust", body?["adid"] != nil { throw error }
-            traceId = attempt.rotate()
+            let nextTrace = attempt.rotate()
+            config.networkLogger?.retry(from: traceId, to: nextTrace)
+            traceId = nextTrace
             outcome = await send(method, path, body, currentToken, traceId)
         }
         switch outcome.result {
@@ -186,10 +194,13 @@ public final class NPClient: @unchecked Sendable {
 
         var base = config.baseURL
         while base.hasSuffix("/") { base.removeLast() }
+        let request = NPHTTPRequest(method: method.uppercased(), url: base + fullPath, headers: headers, body: raw)
+        let timing = config.networkLogger.map { _ in NPNetworkLogger.Timing() }
         let response: NPHTTPResponse
         do {
-            response = try await transport.execute(NPHTTPRequest(method: method.uppercased(), url: base + fullPath, headers: headers, body: raw))
+            response = try await transport.execute(request)
         } catch {
+            if let timing { config.networkLogger?.record(request, start: timing, trace: traceId, error: error) }
             let code: String
             switch (error as? URLError)?.code {
             case .timedOut: code = "TIMEOUT"
@@ -198,7 +209,9 @@ public final class NPClient: @unchecked Sendable {
             }
             return (.failure(NPError(NPErrorCode.network, code)), 0)
         }
-        guard let envelope = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any], let code = envelope["code"] as? Int else {
+        let json = try? JSONSerialization.jsonObject(with: response.body)
+        if let timing { config.networkLogger?.record(request, start: timing, trace: traceId, response: response, json: json) }
+        guard let envelope = json as? [String: Any], let code = envelope["code"] as? Int else {
             // 网关、负载均衡返回的错误页不是 JSON：5xx 和 429 按网络问题处理，可重试
             if response.status >= 500 || response.status == 429 {
                 return (.failure(NPError(NPErrorCode.network, "HTTP \(response.status)")), 0)

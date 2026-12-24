@@ -99,7 +99,8 @@ final class NPPassportController: UIViewController {
         scroll.addSubview(body)
 
         let fullWidth = nav.widthAnchor.constraint(equalTo: guide.widthAnchor)
-        fullWidth.priority = .defaultHigh
+        // 页面宽度由安全区和最大宽度决定，不能随登录方式行的内容收缩。
+        fullWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             fullWidth,
             nav.widthAnchor.constraint(lessThanOrEqualToConstant: NPTheme.maxContentWidth),
@@ -236,7 +237,13 @@ final class NPPassportController: UIViewController {
             views.append(actionButton(NPStrings.get("pass_unlink"), fill: UIColor(np: 0xE6EAF8), pressed: UIColor(np: 0xD3D8F3), color: UIColor(np: 0x0D279D), action: item.action))
         case .linked:
             let label = NPTheme.label(NPStrings.get("pass_badge_linked"), size: 11, weight: .bold, color: NPTheme.muted)
-            label.setContentHuggingPriority(.required, for: .horizontal)
+            label.textAlignment = .center
+            let linkWidth = (NPStrings.get("pass_link") as NSString).size(withAttributes: [.font: label.font!]).width + npu(20)
+            let width = max(providerActionWidth, ceil(linkWidth), ceil(label.intrinsicContentSize.width))
+            let preferredWidth = label.widthAnchor.constraint(equalToConstant: width)
+            preferredWidth.priority = UILayoutPriority(998)
+            preferredWidth.isActive = true
+            label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
             views.append(label)
         case .none:
             break
@@ -246,13 +253,15 @@ final class NPPassportController: UIViewController {
         return line
     }
 
+    private var providerActionWidth: CGFloat { npu(51) }
+
     private func actionButton(_ title: String, fill: UIColor, pressed: UIColor, color: UIColor, action: @escaping () -> Void) -> UIView {
         let button = NPTapView(normal: fill, pressed: pressed, radius: 6, onTap: action)
         let label = NPTheme.label(title, size: 11, weight: .bold, color: color, lines: 1)
         label.textAlignment = .center
         button.fill(label, insets: UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10))
         NSLayoutConstraint.activate([
-            button.heightAnchor.constraint(equalToConstant: npu(30)), button.widthAnchor.constraint(greaterThanOrEqualToConstant: npu(51)),
+            button.heightAnchor.constraint(equalToConstant: npu(30)), button.widthAnchor.constraint(greaterThanOrEqualToConstant: providerActionWidth),
         ])
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)

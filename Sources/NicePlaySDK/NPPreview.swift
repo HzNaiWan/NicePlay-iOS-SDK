@@ -5,7 +5,7 @@ import UIKit
 @_spi(Preview)
 @MainActor
 public enum NicePlayPreview {
-    public static let screens = ["terms", "terms_decline", "terms_kr", "login", "pass_guest", "pass_linked", "confirm", "message", "toast"]
+    public static let screens = ["terms", "terms_decline", "terms_kr", "login", "pass_guest", "pass_apple", "pass_linked", "confirm", "message", "toast"]
 
     public static func title(_ screen: String) -> String {
         switch screen {
@@ -14,6 +14,7 @@ public enum NicePlayPreview {
         case "terms_kr": return "服务条款（韩国逐项同意）"
         case "login": return "登录方式选择"
         case "pass_guest": return "通行证（游客）"
+        case "pass_apple": return "通行证（仅绑定 Apple）"
         case "pass_linked": return "通行证（已绑定）"
         case "confirm": return "确认弹窗"
         case "message": return "提示弹窗"
@@ -37,12 +38,14 @@ public enum NicePlayPreview {
             }
         case "login":
             NPDialogs.present(NPLoginController(channels: [NPAuthType.apple, NPAuthType.google, NPAuthType.facebook, NPAuthType.tiktok]) { NPToast.show($0 ?? "cancel") }, from: nil)
-        case "pass_guest", "pass_linked":
-            let linked = screen == "pass_linked"
+        case "pass_guest", "pass_apple", "pass_linked":
+            let multiple = screen == "pass_linked"
+            let count = multiple ? 2 : (screen == "pass_apple" ? 1 : 0)
             let providers: [NPPassportController.Provider] = [
-                .init(authType: NPAuthType.apple, state: linked ? .unlink : .link) { NPToast.show("Apple") },
-                .init(authType: NPAuthType.google, state: linked ? .unlink : .link) { NPToast.show("Google") },
+                .init(authType: NPAuthType.apple, state: multiple ? .unlink : (count == 1 ? .linked : .link)) { NPToast.show("Apple") },
+                .init(authType: NPAuthType.google, state: multiple ? .unlink : .link) { NPToast.show("Google") },
                 .init(authType: NPAuthType.facebook, state: .link) { NPToast.show("Facebook") },
+                .init(authType: NPAuthType.tiktok, state: .link) { NPToast.show("TikTok") },
             ]
             let manage: [NPPassportController.Row] = [
                 .init(icon: "switch", title: NPStrings.get("account_switch"), style: .highlight) { NPToast.show("switch") },
@@ -54,8 +57,8 @@ public enum NicePlayPreview {
                 .init(icon: "shield", title: NPStrings.get("privacy_policy")) { NPToast.show("privacy") },
                 .init(icon: "support", title: NPStrings.get("support")) { NPToast.show("support") },
             ]
-            let hint = linked ? NPStrings.get("pass_linked_count", "2") : NPStrings.get("pass_guest_hint")
-            NPPassportController.show(.init(userId: "12345678", linkedCount: linked ? 2 : 0, hint: hint, providers: providers, manage: manage, more: more), from: nil)
+            let hint = count > 0 ? NPStrings.get("pass_linked_count", String(count)) : NPStrings.get("pass_guest_hint")
+            NPPassportController.show(.init(userId: "1234567890123456789", linkedCount: count, hint: hint, providers: providers, manage: manage, more: more), from: nil)
         case "confirm":
             Task {
                 _ = await NPDialogs.confirm(from: nil, title: NPStrings.get("account_unlink", "Google"), message: NPStrings.get("account_unlink_confirm", "Google"), confirmTitle: NPStrings.get("pass_unlink"))

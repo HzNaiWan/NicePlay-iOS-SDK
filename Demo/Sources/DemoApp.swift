@@ -11,9 +11,9 @@ import NicePlaySDK
 /// 示例应用：把 SDK 的每个功能做成一个按钮，下方显示调用结果。
 /// 服务地址、appId、appKey 换成 NICEPLAY 后台“游戏列表”里的值。
 enum DemoConfig {
-    static let baseURL = "http://127.0.0.1:8081"
+    static let baseURL = "https://api.niceplay.net"
     static let appId = "10001"
-    static let appKey = "replace-with-app-key"
+    static let appKey = "bb6c943fcd3e47cfb1522ae995ca8d5b"
     static let googleClientID = ""
 }
 
@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         options.googleClientID = DemoConfig.googleClientID
         options.adjustSandbox = true
         options.debug = true
+        options.autoGuestLogin = false
         guard NicePlay.initialize(options, application: application, launchOptions: launchOptions) else { return false }
         return true
     }

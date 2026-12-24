@@ -145,6 +145,7 @@ public enum NicePlay {
         let store = NPDeviceStore(scope: scope)
         self.store = store
         var config = NPConfig(baseURL: options.baseURL, appId: options.appId, appKey: options.appKey)
+        if options.debug { config.enableNetworkLogging() }
         config.country = NPDevice.country
         config.appVersion = NPDevice.appVersion
         config.language = NPDevice.language
