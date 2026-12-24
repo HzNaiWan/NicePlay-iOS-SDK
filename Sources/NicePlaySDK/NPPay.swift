@@ -92,6 +92,8 @@ public final class NPPay {
     /// 查询在售商品。返回的 `localizedPrice` 是 App Store 给出的本地价格；
     /// 没在 App Store Connect 配置或查询失败的商品该字段为空，此时不要展示购买入口。
     public func queryProducts() async throws -> [NPProduct] {
+        let loading = NPLoading.begin(.loading)
+        defer { loading?.finish() }
         let session = api.client.token
         queryGeneration &+= 1
         let generation = queryGeneration
@@ -158,7 +160,7 @@ public final class NPPay {
         onEvent(NPEvents.purchaseStart, ["product": request.productCode, "channel": channel])
         do {
             try checkSession(user?.token)
-            return try await buy(request.withRole(lastRole()))
+            return try await buy(request.withRole(lastRole()), from: presenter)
         } catch let error as NPError {
             if let name = NPPurchaseRules.checkoutErrorEvent(error, owner: user, current: currentUser(), token: api.client.token) {
                 onEvent(name, ["product": request.productCode, "channel": channel, "code": String(error.code)])
@@ -172,7 +174,9 @@ public final class NPPay {
         }
     }
 
-    private func buy(_ request: NPPurchaseRequest) async throws -> NPOrder {
+    private func buy(_ request: NPPurchaseRequest, from presenter: UIViewController?) async throws -> NPOrder {
+        var loading = NPLoading.begin(.processing, from: presenter)
+        defer { loading?.finish() }
         let session = api.client.token
         let ticket: NPOrderTicket
         let trace = NPRequestTrace()
@@ -201,6 +205,7 @@ public final class NPPay {
             if NPOps.checkoutContext(orderRequest.opsContext) != nil {
                 ops.checkoutStarted(playerId: owner, orderId: ticket.orderId)
             }
+            loading?.finish(immediate: true)
             let result = try await product.purchase(options: [.appAccountToken(token)])
             try checkSession(session)
             switch result {
@@ -213,6 +218,7 @@ public final class NPPay {
                 }
                 let result = api.client.support.record(.purchase, code: .ok, traceId: trace.id)
                 NicePlay.logSupport(result)
+                loading = NPLoading.begin(.processing, from: presenter)
                 verifying = true
                 let order = try await submit(transaction, orderId: ticket.orderId)
                 try? await refreshEntitlements()
@@ -302,10 +308,11 @@ public final class NPPay {
         let session = api.client.token
         recovering = true
         defer { recovering = false }
+        if restore { try? await AppStore.sync() }
+        let loading = manual ? NPLoading.begin(.restoring) : nil
+        defer { loading?.finish() }
         var todo: [UInt64: Transaction] = [:]
         if restore {
-            // 和 App Store 同步一次，换设备、重装后才能看到以前买的东西
-            try? await AppStore.sync()
             for await entitlement in Transaction.currentEntitlements {
                 if case .verified(let transaction) = entitlement, transaction.revocationDate == nil { todo[transaction.id] = transaction }
             }

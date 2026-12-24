@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         options.adjustSandbox = true
         options.debug = true
         options.autoGuestLogin = false
+//        options.region = "US"
+//        options.language = "en"
         guard NicePlay.initialize(options, application: application, launchOptions: launchOptions) else { return false }
         return true
     }
@@ -44,6 +46,10 @@ struct DemoApp: App {
 
 @MainActor
 final class DemoModel: ObservableObject {
+    // SDK 状态和回调由整个进程共享，重建首页或打开第二个窗口不重复启动。
+    static let shared = DemoModel()
+    enum Startup { case idle, starting, ready, failed }
+    @Published private(set) var startup = Startup.idle
     @Published var log = ""
     @Published var user: NPUser?
     @Published var products: [NPProduct] = []
@@ -92,11 +98,27 @@ final class DemoModel: ObservableObject {
         add("\(item.stage) \(item.code) • \(item.traceId) • prices \(item.priced)/\(item.requested)")
     }
 
-    func startAndLogin() {
-        run("start + login") {
-            let config = try await NicePlay.start()
+    func start() {
+        guard startup == .idle || startup == .failed else { return }
+        startup = .starting
+        Task {
+            do {
+                let config = try await NicePlay.start()
+                startup = .ready
+                add("start: game=\(config.gameName)")
+            } catch {
+                startup = .failed
+                add("start failed: \(error)")
+                showSupport()
+            }
+        }
+    }
+
+    func login() {
+        guard startup == .ready else { return }
+        run("login") {
             let user = try await NicePlay.login()
-            return "game=\(config.gameName) new=\(user.newUser)"
+            return "new=\(user.newUser)"
         }
     }
 
@@ -134,13 +156,20 @@ final class DemoModel: ObservableObject {
 }
 
 struct ContentView: View {
-    @StateObject private var model = DemoModel()
+    @StateObject private var model = DemoModel.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 10) {
                     Text(model.user.map { "Player: \($0.userId.isEmpty ? "offline guest" : $0.userId)" } ?? "Not signed in").font(.headline)
+                    switch model.startup {
+                    case .idle: Button("Start SDK") { model.start() }
+                    case .starting: Text("Starting SDK…").font(.caption)
+                    case .failed: Button("Retry start") { model.start() }
+                    case .ready: EmptyView()
+                    }
                     Group {
                         Button("Privacy preferences") {
                             model.run("preferences") {
@@ -151,12 +180,13 @@ struct ContentView: View {
                         Button("Request tracking for attribution") {
                             Task { model.add("Tracking authorized: \(await NicePlay.privacy.requestTrackingAuthorization())") }
                         }.disabled(model.user?.offline != false)
-                        Button("Start + Login") { model.startAndLogin() }
+                        Button("Login") { model.login() }
                         Button("Choose login method") { model.run("showLogin") { _ = try await NicePlay.showLogin(); return "Signed in" } }
                         Button("Account center") { NicePlay.showAccountCenter() }
                         Button("Report role (enter game)") { model.reportRole() }
                         Button("Notices") { model.run("notices") { try await NicePlay.notices().map { $0.title }.joined(separator: ", ") } }
                     }
+                    .disabled(model.startup != .ready)
                     Divider()
                     Group {
                         Button("Copy support ID") { _ = NicePlay.copySupportId() }
@@ -206,6 +236,14 @@ struct ContentView: View {
             Divider()
             ScrollView { Text(model.log).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
                 .frame(height: 220)
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, model.startup == .idle else { return }
+            #if canImport(NicePlayCore)
+            // 单独预览不请求配置，避免协议弹窗遮住预览。
+            if UserDefaults.standard.string(forKey: "preview") != nil { return }
+            #endif
+            model.start()
         }
         #if canImport(NicePlayCore)
         .onAppear {

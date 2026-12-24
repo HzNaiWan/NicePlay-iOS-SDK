@@ -5,7 +5,7 @@ import UIKit
 @_spi(Preview)
 @MainActor
 public enum NicePlayPreview {
-    public static let screens = ["terms", "terms_decline", "terms_kr", "login", "pass_guest", "pass_apple", "pass_linked", "confirm", "message", "toast"]
+    public static let screens = ["terms", "terms_decline", "terms_kr", "login", "pass_guest", "pass_apple", "pass_linked", "loading", "confirm", "message", "toast"]
 
     public static func title(_ screen: String) -> String {
         switch screen {
@@ -16,6 +16,7 @@ public enum NicePlayPreview {
         case "pass_guest": return "通行证（游客）"
         case "pass_apple": return "通行证（仅绑定 Apple）"
         case "pass_linked": return "通行证（已绑定）"
+        case "loading": return NPLoading.Action.loading.title
         case "confirm": return "确认弹窗"
         case "message": return "提示弹窗"
         default: return "提示条"
@@ -24,6 +25,10 @@ public enum NicePlayPreview {
 
     public static func show(_ screen: String) {
         switch screen {
+        case "loading":
+            Task {
+                await NPLoading.perform(.loading) { try? await Task.sleep(nanoseconds: 3_000_000_000) }
+            }
         case "terms", "terms_kr", "terms_decline":
             let page = NPTermsController(privacy: NicePlay.privacy, korean: screen == "terms_kr", pushOn: false, nightPushOn: false, previewLinks: true) { result in
                 NPToast.show(result.map { "accept push=\($0.push) night=\($0.nightPush)" } ?? "decline")

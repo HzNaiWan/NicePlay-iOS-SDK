@@ -113,6 +113,12 @@ public final class NPClient: @unchecked Sendable {
     /// - Returns: 响应里的 data：字典、数组、字符串、数字、布尔，或 nil
     @discardableResult
     public func call(_ method: String, _ path: String, body: [String: Any]? = nil, requireLogin: Bool = false, expectedToken: String? = nil, trace: NPRequestTrace? = nil) async throws -> Any? {
+        try await call(method, path, body: body, requireLogin: requireLogin, expectedToken: expectedToken,
+                       trace: trace, startupDeadline: nil)
+    }
+
+    func call(_ method: String, _ path: String, body: [String: Any]?, requireLogin: Bool = false,
+              expectedToken: String? = nil, trace: NPRequestTrace?, startupDeadline: TimeInterval?) async throws -> Any? {
         let currentToken = ["/init", "/login/qr/create", "/login/qr/poll", "/log/startup"].contains(path) ? nil : token
         let captured = startupDiagnostics.capture(NPSupportStage.forPath(path))
         if let expectedToken, currentToken != expectedToken || expectedToken.isEmpty || Task.isCancelled {
@@ -124,7 +130,7 @@ public final class NPClient: @unchecked Sendable {
         let name = method.uppercased() + " " + (path.split(separator: "?").first.map(String.init) ?? path)
         let attempt = trace ?? NPRequestTrace()
         var traceId = attempt.rotate()
-        var outcome = await send(method, path, body, currentToken, traceId)
+        var outcome = await send(method, path, body, currentToken, traceId, startupDeadline: startupDeadline)
         if case .failure(let error) = outcome.result, error.code == NPErrorCode.serverTimestamp, outcome.serverTime > 0, path != "/log/startup" {
             // 设备时间不准时服务器返回 2003，响应里带着服务器时间，校正后重试一次。
             if expectedToken != nil && (currentToken != token || Task.isCancelled) {
@@ -136,7 +142,7 @@ public final class NPClient: @unchecked Sendable {
             let nextTrace = attempt.rotate()
             config.networkLogger?.retry(from: traceId, to: nextTrace)
             traceId = nextTrace
-            outcome = await send(method, path, body, currentToken, traceId)
+            outcome = await send(method, path, body, currentToken, traceId, startupDeadline: startupDeadline)
         }
         switch outcome.result {
         case .success(let data):
@@ -160,7 +166,7 @@ public final class NPClient: @unchecked Sendable {
         }
     }
 
-    private func send(_ method: String, _ path: String, _ body: [String: Any]?, _ currentToken: String?, _ traceId: String) async -> (result: Result<Any?, NPError>, serverTime: Int64) {
+    private func send(_ method: String, _ path: String, _ body: [String: Any]?, _ currentToken: String?, _ traceId: String, startupDeadline: TimeInterval?) async -> (result: Result<Any?, NPError>, serverTime: Int64) {
         let fullPath = NPClient.clientPrefix + path
         var raw: Data?
         if let body = body {
@@ -194,7 +200,7 @@ public final class NPClient: @unchecked Sendable {
 
         var base = config.baseURL
         while base.hasSuffix("/") { base.removeLast() }
-        let request = NPHTTPRequest(method: method.uppercased(), url: base + fullPath, headers: headers, body: raw)
+        let request = NPHTTPRequest(method: method.uppercased(), url: base + fullPath, headers: headers, body: raw, startupDeadline: startupDeadline)
         let timing = config.networkLogger.map { _ in NPNetworkLogger.Timing() }
         let response: NPHTTPResponse
         do {

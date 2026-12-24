@@ -10,6 +10,13 @@ public final class NPAPI: @unchecked Sendable {
 
     public func initConfig(trace: NPRequestTrace? = nil) async throws -> NPInitConfig { NPInitConfig(raw: try object(await client.call("POST", "/init", body: [:], trace: trace))) }
 
+    /// 首次连接和校时重试共用 30 秒，后台策略刷新仍使用 initConfig。
+    @_spi(NativeCallbacks) public func startupConfig(trace: NPRequestTrace) async throws -> NPInitConfig {
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        let raw = try await client.call("POST", "/init", body: [:], trace: trace, startupDeadline: deadline)
+        return NPInitConfig(raw: try object(raw))
+    }
+
     /// 只接受已绑定的登录会话。撤回消息不包含设备或归因字段。
     public func reportAdjust(version: Int, consent: Bool, adid: String?, labels: [String: String],
                              expectedToken: String) async throws {

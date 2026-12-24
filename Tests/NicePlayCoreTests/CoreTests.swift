@@ -1,7 +1,49 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @_spi(NativeCallbacks) @testable import NicePlayCore
 
 final class ClientTests: XCTestCase {
+    func testOnlyForegroundInitWaitsAndRetryKeepsDeadline() async throws {
+        let transport = FakeTransport()
+        var calls = 0
+        transport.on("/init") { _ in
+            calls += 1
+            let code = calls == 1 ? 2003 : 0
+            return NPHTTPResponse(status: 200, body: Data("{\"code\":\(code),\"timeMillis\":123,\"data\":{}}".utf8))
+        }
+        let api = newAPI(transport)
+        let before = ProcessInfo.processInfo.systemUptime
+        _ = try await api.startupConfig(trace: NPRequestTrace())
+        let after = ProcessInfo.processInfo.systemUptime
+        _ = try await api.initConfig()
+        transport.ok("/login/guest", userJSON())
+        _ = try await api.loginGuest(guestId: "guest")
+        let deadlines = transport.requests.map(\.startupDeadline)
+        let deadline = try XCTUnwrap(deadlines.first ?? nil)
+        XCTAssertTrue((before + 30 ... after + 30).contains(deadline))
+        XCTAssertEqual(deadlines, [deadline, deadline, nil, nil])
+    }
+
+    func testStartupWaitConfiguration() throws {
+        let base = URLSessionConfiguration.ephemeral
+        base.timeoutIntervalForRequest = 15
+        let config = try NPURLSessionTransport.startupConfiguration(from: base, deadline: 130, now: 100)
+        #if canImport(Darwin)
+        XCTAssertTrue(config.waitsForConnectivity)
+        XCTAssertFalse(base.waitsForConnectivity)
+        #endif
+        XCTAssertEqual(base.timeoutIntervalForRequest, 15)
+        XCTAssertEqual(config.timeoutIntervalForRequest, 30)
+        XCTAssertEqual(config.timeoutIntervalForResource, 30)
+        let retry = try NPURLSessionTransport.startupConfiguration(from: base, deadline: 130, now: 128)
+        XCTAssertEqual(retry.timeoutIntervalForResource, 2)
+        XCTAssertThrowsError(try NPURLSessionTransport.startupConfiguration(from: base, deadline: 130, now: 130)) {
+            XCTAssertEqual(($0 as? URLError)?.code, .timedOut)
+        }
+    }
+
     func testSignsEveryRequestAndSendsToken() async throws {
         let transport = FakeTransport()
         transport.ok("/user/profile", "{\"binds\":[{\"authType\":\"GOOGLE\"}]}")

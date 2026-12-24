@@ -8,6 +8,7 @@ public struct NPHTTPRequest {
     public let url: String
     public let headers: [String: String]
     public let body: Data?
+    var startupDeadline: TimeInterval? = nil
 }
 
 public struct NPHTTPResponse {
@@ -51,15 +52,37 @@ public final class NPURLSessionTransport: NPTransport {
         }
     }
 
+    // 每次前台启动单独配置，不能改变普通 API 或后台刷新使用的共享会话。
+    static func startupConfiguration(from base: URLSessionConfiguration, deadline: TimeInterval,
+                                     now: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> URLSessionConfiguration {
+        let remaining = deadline - now
+        guard remaining > 0 else { throw URLError(.timedOut) }
+        let config = base.copy() as! URLSessionConfiguration
+        #if canImport(Darwin)
+        config.waitsForConnectivity = true
+        #endif
+        config.timeoutIntervalForRequest = remaining
+        config.timeoutIntervalForResource = remaining
+        return config
+    }
+
     public func execute(_ request: NPHTTPRequest) async throws -> NPHTTPResponse {
         guard let url = URL(string: request.url) else { throw NPError(NPErrorCode.badResponse, "Invalid URL") }
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method
         for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
         urlRequest.httpBody = request.body
+        let startupSession: URLSession?
+        if let deadline = request.startupDeadline {
+            let config = try Self.startupConfiguration(from: session.configuration, deadline: deadline)
+            startupSession = URLSession(configuration: config, delegate: session.delegate, delegateQueue: nil)
+        } else {
+            startupSession = nil
+        }
+        defer { startupSession?.finishTasksAndInvalidate() }
         let prepared = urlRequest
         return try await withCheckedThrowingContinuation { continuation in
-            session.dataTask(with: prepared) { data, response, error in
+            (startupSession ?? session).dataTask(with: prepared) { data, response, error in
                 if let error = error {
                     continuation.resume(throwing: error)
                 } else if let http = response as? HTTPURLResponse {

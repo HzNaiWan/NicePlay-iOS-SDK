@@ -1,3 +1,6 @@
+#if canImport(NicePlayCore)
+@_spi(NativeCallbacks) import NicePlayCore
+#endif
 import StoreKit
 import UIKit
 
@@ -272,7 +275,9 @@ public enum NicePlay {
         var result = prefetched
         let trace = NPRequestTrace()
         do {
-            if result == nil { result = try await api.initConfig(trace: trace) }
+            if result == nil {
+                result = try await NPLoading.perform(.loading, from: presenter) { try await api.startupConfig(trace: trace) }
+            }
         } catch let error as NPError {
             NPLog.w("start: configuration request failed, code \(error.code)")
             api.client.startupDiagnostics.suspend()
@@ -477,7 +482,7 @@ public enum NicePlay {
     private static func recoverOfflineLogin() async {
         guard privacy.started, session.currentUser?.offline == true else { return }
         if resumeAutomaticLogin {
-            _ = try? await login()
+            _ = try? await NPLoading.$silent.withValue(true) { try await login() }
         } else if let synced = await session.syncOffline() {
             await finishLogin(synced, from: nil, interactive: false)
         }
@@ -501,7 +506,8 @@ public enum NicePlay {
         resumeAutomaticLogin = !privacy.started
         if resumeAutomaticLogin { return await finishLogin(session.offlineGuest(), from: presenter, interactive: false) }
         do {
-            if let restored = try await session.autoLogin() { return await finishLogin(restored, from: presenter, interactive: true) }
+            let restored = try await NPLoading.perform(.login, from: presenter) { try await session.autoLogin() }
+            if let restored { return await finishLogin(restored, from: presenter, interactive: true) }
         } catch let error as NPError {
             reportLogin("AUTO_\(error.code)", error)
             await NPDialogs.toast(from: presenter, error)
@@ -543,7 +549,8 @@ public enum NicePlay {
         resumeAutomaticLogin = false
         if !privacy.started { return await finishLogin(session.offlineGuest(), from: presenter, interactive: false) }
         do {
-            return await finishLogin(try await session.loginGuest(), from: presenter, interactive: interactive)
+            let user = try await NPLoading.perform(.login, from: presenter) { try await session.loginGuest() }
+            return await finishLogin(user, from: presenter, interactive: interactive)
         } catch let error as NPError {
             reportLogin("GUEST_\(error.code)", error)
             throw error
@@ -556,7 +563,8 @@ public enum NicePlay {
         try await checkStarted()
         do {
             let credential = try await authorize(authType, from: presenter)
-            return await finishLogin(try await session.loginThird(credential), from: presenter, interactive: true)
+            let user = try await NPLoading.perform(.login, from: presenter) { try await session.loginThird(credential) }
+            return await finishLogin(user, from: presenter, interactive: true)
         } catch let error as NPError {
             reportLogin("\(authType)_\(error.code)", error)
             throw error
@@ -570,7 +578,7 @@ public enum NicePlay {
         try checkInit()
         let credential = try await authorize(authType, from: presenter)
         do {
-            let result = try await session.bind(credential)
+            let result = try await NPLoading.perform(.link, from: presenter) { try await session.bind(credential) }
             if !result.isConflict {
                 analytics.builtin(NPEvents.bind, ["method": authType])
                 notifyBindingsChanged()
@@ -586,7 +594,8 @@ public enum NicePlay {
     @discardableResult
     public static func switchAccount(switchTicket: String) async throws -> NPUser {
         try checkInit()
-        return await finishLogin(try await session.switchAccount(switchTicket: switchTicket), from: nil, interactive: false)
+        let user = try await NPLoading.perform(.switching) { try await session.switchAccount(switchTicket: switchTicket) }
+        return await finishLogin(user, from: nil, interactive: false)
     }
 
     /// 解除当前玩家的一种第三方登录方式。账号唯一的登录方式不能解除（`NPErrorCode.serverLastAuth`）；游客身份跟着设备走，不提供解除。
@@ -594,7 +603,7 @@ public enum NicePlay {
     @discardableResult
     public static func unbind(_ authType: String) async throws -> NPUser {
         try checkInit()
-        let user = try await session.unbind(authType: authType)
+        let user = try await NPLoading.perform(.unlink) { try await session.unbind(authType: authType) }
         notifyBindingsChanged()
         return user
     }
@@ -610,7 +619,7 @@ public enum NicePlay {
     public static func logout() async {
         guard initialized else { return }
         ops.session(playerId: nil, token: nil)
-        await session.logout()
+        await NPLoading.perform(.logout) { await session.logout() }
         afterLogout()
     }
 
@@ -623,7 +632,7 @@ public enum NicePlay {
     public static func deleteAccount() async throws -> NPDeleteResult {
         try checkInit()
         let owner = session.currentUser?.userId
-        let result = try await session.deleteAccount()
+        let result = try await NPLoading.perform(.processing) { try await session.deleteAccount() }
         if let owner, result.deleted {
             ops.accountDeleted(playerId: owner)
             analytics.accountDeleted(playerId: owner)
@@ -637,7 +646,7 @@ public enum NicePlay {
     @discardableResult
     public static func cancelAccountDeletion() async throws -> NPUser {
         try checkInit()
-        let user = try await session.cancelDeleteAccount()
+        let user = try await NPLoading.perform(.processing) { try await session.cancelDeleteAccount() }
         notifyBindingsChanged()
         return user
     }
@@ -682,7 +691,8 @@ public enum NicePlay {
         if !channels.isEmpty {
             manage.append(.init(icon: "switch", title: NPStrings.get("account_switch"), style: .highlight) {
                 Task {
-                    guard (try? await showLogin(from: presenter)) != nil else { return }
+                    let selected = try? await NPLoading.$switching.withValue(true) { try await showLogin(from: presenter) }
+                    guard selected != nil else { return }
                     showAccountCenter(from: presenter)
                 }
             })
@@ -786,7 +796,7 @@ public enum NicePlay {
                                               positiveTitle: NPStrings.get("deletion_cancel"), negativeTitle: NPStrings.get("deletion_keep"))
             if keep {
                 do {
-                    result = try await session.cancelDeleteAccount().with(loginReason: user.loginReason, newUser: user.newUser)
+                    result = try await NPLoading.perform(.processing) { try await session.cancelDeleteAccount() }.with(loginReason: user.loginReason, newUser: user.newUser)
                 } catch let error as NPError {
                     await NPDialogs.toast(from: presenter, error)
                 } catch {}
@@ -969,7 +979,7 @@ public enum NicePlay {
     /// 当前要展示的公告，不要求登录。`popup` 为 true 的建议在登录后自动弹出。
     public static func notices() async throws -> [NPNotice] {
         try checkInit()
-        return try await api.notices(language: NPDevice.language)
+        return try await NPLoading.perform(.loading) { try await api.notices(language: NPDevice.language) }
     }
 
     /// 兑换礼包码并返回要发的道具。只给由客户端发道具的游戏用；
