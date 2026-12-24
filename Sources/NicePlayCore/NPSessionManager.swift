@@ -32,6 +32,18 @@ public final class NPSessionManager: @unchecked Sendable {
         return id
     }
 
+    // 必须在生成新安装标识之前检查，否则无法区分旧版本升级和重装。
+    @_spi(NativeCallbacks) public func validateInstallation() {
+        lock.lock(); defer { lock.unlock() }
+        guard let text = store.string(Self.keyUser) else { return }
+        if let installation = NPStorageScope.existingInstallationId(in: store),
+           let json = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? JSON {
+            // 旧版缓存只在原安装仍存在时允许尝试登录。验证成功后由 save 补写。
+            if json["loginDeviceId"] == nil || json["loginDeviceId"] as? String == installation { return }
+        }
+        clearLocked()
+    }
+
     /// 上次登录保存下来的玩家，没有则为 nil。不发请求。
     public func cachedUser() -> NPUser? {
         guard let text = store.string(NPSessionManager.keyUser), let data = text.data(using: .utf8),
@@ -175,7 +187,10 @@ public final class NPSessionManager: @unchecked Sendable {
     private func save(_ loggedIn: NPUser) -> NPUser {
         let user = markSwitch(loggedIn)
         lock.lock(); defer { lock.unlock() }
-        if let data = try? JSONSerialization.data(withJSONObject: user.toJSON()) {
+        var json = user.toJSON()
+        let installation = api.client.deviceId
+        if !installation.isEmpty { json["loginDeviceId"] = installation }
+        if let data = try? JSONSerialization.data(withJSONObject: json) {
             store.set(NPSessionManager.keyUser, String(decoding: data, as: UTF8.self))
         }
         api.client.token = user.token
@@ -204,9 +219,13 @@ public final class NPSessionManager: @unchecked Sendable {
             guard _currentUser?.userId == rejected.userId, _currentUser?.token == rejected.token,
                   api.client.token == rejected.token else { return false }
         }
+        clearLocked()
+        return true
+    }
+
+    private func clearLocked() {
         store.set(NPSessionManager.keyUser, nil)
         api.client.token = nil
         _currentUser = nil
-        return true
     }
 }

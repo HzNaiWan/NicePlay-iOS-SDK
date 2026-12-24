@@ -2,7 +2,7 @@ import Foundation
 
 /// 游戏语言只影响 SDK 的文案与请求。地区、系统语言和宿主 Bundle 均保持原状。
 public final class NPLanguage: @unchecked Sendable {
-    /// Only the privacy preference sheet uses the current online policy's region.
+    /// 保留旧版地区到语言的映射，界面显示语言统一使用 tableKey。
     public static func privacyLanguage(_ region: String?) -> String {
         switch region {
         case "CN": return "zh-Hans"

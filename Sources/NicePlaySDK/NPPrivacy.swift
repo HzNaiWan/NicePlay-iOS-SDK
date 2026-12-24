@@ -186,21 +186,17 @@ public final class NPPrivacy {
     /// 仅当前已完成启动流程的在线玩家可以保存。保存本地选择后，运营统计仍须等服务端确认。
     public func setPreferences(_ value: NPPrivacyPreferences) throws {
         guard NicePlay.preferenceUser != nil else { throw NPError(NPErrorCode.notLoggedIn, "Online login required") }
-        guard NicePlay.analytics.save(value) else { throw NPError(NPErrorCode.busy, preferenceText("data_save_failed")) }
+        guard NicePlay.analytics.save(value) else { throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed")) }
         showPendingHint()
-    }
-
-    private func preferenceText(_ key: String) -> String {
-        NPStrings.preference(key, region: purposePolicy?.region)
     }
 
     private func showPendingHint() {
         switch NicePlay.ops.consentStatus {
-        case "grant_pending": NPToast.show(preferenceText("data_pending"))
-        case "reconfirmation_required": NPToast.show(preferenceText("data_reconfirm"))
-        case "revoke_pending": NPToast.show(preferenceText("data_withdrawal"))
-        case "incompatible": NPToast.show(preferenceText("data_incompatible"))
-        case "disabled", "policy_required": NPToast.show(preferenceText("data_paused"))
+        case "grant_pending": NPToast.show(NPStrings.get("data_pending"))
+        case "reconfirmation_required": NPToast.show(NPStrings.get("data_reconfirm"))
+        case "revoke_pending": NPToast.show(NPStrings.get("data_withdrawal"))
+        case "incompatible": NPToast.show(NPStrings.get("data_incompatible"))
+        case "disabled", "policy_required": NPToast.show(NPStrings.get("data_paused"))
         default: break
         }
     }
@@ -228,7 +224,7 @@ public final class NPPrivacy {
                       host.viewIfLoaded?.window != nil else { continue }
                 self.lastPrompt = (user.userId, policy.version, policy.region, self.config.agreementVersion, fields)
                 do { try await self.editPreferences(from: host, asked: fields) }
-                catch { NPToast.show(self.preferenceText("data_save_failed")) }
+                catch { NPToast.show(NPStrings.get("data_save_failed")) }
                 return
             }
         }
@@ -253,8 +249,7 @@ public final class NPPrivacy {
         if let asked, asked.isEmpty || !asked.isDisjoint(with: blocked) { return }
         let status = NicePlay.ops.consentStatus
         let selection: NPPreferencesController.Selection? = await withCheckedContinuation { continuation in
-            let page = NPPreferencesController(initial, asked: asked, blocked: blocked, opsStatus: status,
-                                               region: initialPolicy?.region) {
+            let page = NPPreferencesController(initial, asked: asked, blocked: blocked, opsStatus: status) {
                 continuation.resume(returning: $0)
             }
             preferencesPage = page
@@ -268,12 +263,12 @@ public final class NPPrivacy {
               (purposePolicy == initialPolicy ||
                 (initialPolicy.map { purposePolicy?.sameRules(as: $0) == true } ?? false)),
               preferences == initial, asked == nil || NicePlay.analytics.undecided == asked else {
-            throw NPError(NPErrorCode.busy, preferenceText("data_save_failed"))
+            throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed"))
         }
         // 用户主动切换后又回到相同的值，仍是一次选择。未触碰的默认项不因此成为主动开启。
         let submitted = asked ?? selection.touched.union(NicePlay.analytics.undecided)
         guard NicePlay.analytics.save(selection.value, asked: submitted) else {
-            throw NPError(NPErrorCode.busy, preferenceText("data_save_failed"))
+            throw NPError(NPErrorCode.busy, NPStrings.get("data_save_failed"))
         }
         showPendingHint()
     }

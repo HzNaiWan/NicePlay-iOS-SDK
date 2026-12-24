@@ -11,7 +11,6 @@ final class NPPreferencesController: NPOverlayController {
     private let asking: Bool
     private let blocked: Set<NPDataPurpose>
     private let opsStatus: String
-    private let region: String?
     private var value: NPPrivacyPreferences
     private var touched = Set<NPDataPurpose>()
     private var completion: ((Selection?) -> Void)?
@@ -21,14 +20,13 @@ final class NPPreferencesController: NPOverlayController {
     private let scroll = UIScrollView()
 
     init(_ initial: NPPrivacyPreferences, asked: Set<NPDataPurpose>? = nil, blocked: Set<NPDataPurpose> = [],
-         opsStatus: String = "", region: String?, completion: @escaping (Selection?) -> Void) {
+         opsStatus: String = "", completion: @escaping (Selection?) -> Void) {
         self.rows = NPDataPurpose.allCases.filter { field in
             asked.map { $0.contains(field) && !blocked.contains(field) } ?? true
         }
         self.asking = asked != nil
         self.blocked = blocked
         self.opsStatus = opsStatus
-        self.region = region
         self.value = initial
         self.completion = completion
         super.init()
@@ -38,13 +36,13 @@ final class NPPreferencesController: NPOverlayController {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    private func text(_ key: String) -> String { NPStrings.preference(key, region: region) }
+    private func text(_ key: String) -> String { NPStrings.get(key) }
     private func fieldText(_ field: NPDataPurpose) -> String { text("data_" + field.rawValue) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityViewIsModal = true
-        let direction: UISemanticContentAttribute = NPLanguage.privacyLanguage(region) == "ar" ? .forceRightToLeft : .forceLeftToRight
+        let direction: UISemanticContentAttribute = NPDevice.languages.tableKey == "ar" ? .forceRightToLeft : .forceLeftToRight
         view.semanticContentAttribute = direction
         scroll.semanticContentAttribute = direction
         scroll.translatesAutoresizingMaskIntoConstraints = false

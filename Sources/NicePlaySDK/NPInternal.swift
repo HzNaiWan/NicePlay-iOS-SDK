@@ -10,22 +10,25 @@ enum NPLog {
 
     static func d(_ message: @autoclosure () -> String) {
         guard debug || sink != nil else { return }
-        let text = NPRedactor.redact(message())
-        if debug { NSLog("[NicePlay] %@", text) }
-        sink?("DEBUG", text, nil)
+        write("DEBUG", message())
     }
 
-    /// 关键流程日志：初始化、登录、接口结果、商品和支付、广告。不受 debug 开关影响，联调和线上排查都靠它。
     static func i(_ message: String, traceId: String? = nil) {
-        let text = NPRedactor.redact(message)
-        NSLog("[NicePlay] %@", text)
-        sink?("INFO", text, traceId)
+        write("INFO", message, traceId: traceId)
     }
 
     static func w(_ message: String) {
-        let text = NPRedactor.redact(message)
-        NSLog("[NicePlay] %@", text)
-        sink?("WARN", text, nil)
+        write("WARN", message)
+    }
+
+    private static func write(_ level: String, _ message: String, traceId: String? = nil) {
+        let safe = NPRedactor.redact(message)
+        if debug {
+            Swift.print("[NicePlay] \(message)")
+        } else if level != "DEBUG" {
+            NSLog("[NicePlay] %@", safe)
+        }
+        sink?(level, safe, traceId)
     }
 }
 
@@ -129,11 +132,6 @@ enum NPDevice {
 
 /// 每次展示时解析文案，允许游戏在同一进程中切换语言。
 enum NPStrings {
-    static func preference(_ key: String, region: String?) -> String {
-        let language = NPLanguage.privacyLanguage(region)
-        return NPStringTable.all[language]?[key] ?? NPStringTable.all["en"]?[key] ?? key
-    }
-
     private static var table: [String: String] {
         NPStringTable.all[NPDevice.languages.tableKey] ?? [:]
     }

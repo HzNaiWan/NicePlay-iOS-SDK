@@ -13,7 +13,7 @@ final class NetworkLoggerTests: XCTestCase {
         return NPClient(config: config, transport: transport)
     }
 
-    func testConsoleOnlyAndRedaction() async throws {
+    func testRawValuesOnlyInConsole() async throws {
         let api = client
         api.token = "private-token"
         api.deviceId = "1234567890123456"
@@ -29,11 +29,11 @@ final class NetworkLoggerTests: XCTestCase {
         let request = try XCTUnwrap(transport.requests.first)
         XCTAssertEqual(request.headers["X-NP-Token"], "private-token")
         let text = lines.joined()
-        for field in ["SUCCESS", "Status: 200", "Duration:", "Query:", "lang", "APPLE", "DEFAULT_ON", "2135****1106", "abcd****jklm"] {
+        for field in ["SUCCESS", "Status: 200", "Duration:", "Query:", "lang", "APPLE", "DEFAULT_ON",
+                      "1234567890123456", "2135658097394991106", "abcdefghijklm", "private-token",
+                      "private-response", "private-name", "private-query", "private-gift", "private-verifier",
+                      "private-receipt", "private-key", try XCTUnwrap(request.headers["X-NP-Sign"])] {
             XCTAssertTrue(text.contains(field), field)
-        }
-        for secret in ["private-", "1234567890123456", "2135658097394991106", "abcdefghijklm", try XCTUnwrap(request.headers["X-NP-Sign"])] {
-            XCTAssertFalse(text.contains(secret))
         }
     }
 

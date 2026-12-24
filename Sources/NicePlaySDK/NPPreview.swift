@@ -5,7 +5,7 @@ import UIKit
 @_spi(Preview)
 @MainActor
 public enum NicePlayPreview {
-    public static let screens = ["terms", "terms_decline", "terms_kr", "login", "pass_guest", "pass_apple", "pass_linked", "loading", "confirm", "message", "toast"]
+    public static let screens = ["terms", "terms_decline", "terms_kr", "login", "pass_guest", "pass_apple", "pass_linked", "privacy_ask", "privacy_edit", "loading", "confirm", "message", "toast"]
 
     public static func title(_ screen: String) -> String {
         switch screen {
@@ -16,6 +16,8 @@ public enum NicePlayPreview {
         case "pass_guest": return "通行证（游客）"
         case "pass_apple": return "通行证（仅绑定 Apple）"
         case "pass_linked": return "通行证（已绑定）"
+        case "privacy_ask": return "隐私偏好（首次授权）"
+        case "privacy_edit": return "隐私偏好（设置）"
         case "loading": return NPLoading.Action.loading.title
         case "confirm": return "确认弹窗"
         case "message": return "提示弹窗"
@@ -25,6 +27,12 @@ public enum NicePlayPreview {
 
     public static func show(_ screen: String) {
         switch screen {
+        case "privacy_ask", "privacy_edit":
+            let asking = screen == "privacy_ask"
+            let page = NPPreferencesController(NPPrivacyPreferences(requireExplicitConsent: asking),
+                                               asked: asking ? Set(NPDataPurpose.allCases) : nil,
+                                               opsStatus: asking ? "" : "disabled") { _ in }
+            NPDialogs.present(page, from: nil)
         case "loading":
             Task {
                 await NPLoading.perform(.loading) { try? await Task.sleep(nanoseconds: 3_000_000_000) }

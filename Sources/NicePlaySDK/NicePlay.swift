@@ -162,6 +162,7 @@ public enum NicePlay {
         features = NPFeatures()
         qr = NPQRLogin(api: api)
         session = NPSessionManager(api: api, store: store)
+        session.validateInstallation()
         errors = NPErrorReporter(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
         let uploader = NPLogUploader(api: api, appVersion: NPDevice.appVersion, deviceModel: NPDevice.model, osVersion: UIDevice.current.systemVersion)
         logUploader = uploader
@@ -306,6 +307,7 @@ public enum NicePlay {
                 api.client.startupDiagnostics.clear()
                 throw NPError(NPErrorCode.cancelled, "Privacy policy was declined")
             }
+            session.validateInstallation()
             api.client.deviceId = storageScope.installationId(in: store)
             privacy.started = true
             if initConfig.loginChannel(NPAuthType.facebook) != nil {

@@ -31,7 +31,7 @@ public struct NicePlayOptions {
     /// 设为 false 时，没有登录状态的玩家会先看到登录方式选择。
     public var autoGuestLogin = true
 
-    /// 打开后输出调试日志。正式包必须为 false。
+    /// 打开后控制台输出未脱敏的请求和响应，可能包含登录令牌和购买凭据。正式包必须为 false。
     public var debug = false
 
     public init(baseURL: String, appId: String, appKey: String) {

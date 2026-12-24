@@ -26,12 +26,16 @@ public struct NPStorageScope: Equatable {
         return config.appId == appId ? config : nil
     }
 
+    static func existingInstallationId(in store: NPStore) -> String? {
+        guard let value = store.string("np.installation"), UUID(uuidString: value) != nil else { return nil }
+        return value
+    }
+
     /// 调用方仅在协议生效后获取。随机值只供自有服务排查问题，不取系统设备号。
     public func installationId(in store: NPStore) -> String {
-        let key = "np.installation"
-        if let value = store.string(key), UUID(uuidString: value) != nil { return value }
+        if let value = Self.existingInstallationId(in: store) { return value }
         let value = UUID().uuidString.lowercased()
-        store.set(key, value)
+        store.set("np.installation", value)
         return value
     }
 }

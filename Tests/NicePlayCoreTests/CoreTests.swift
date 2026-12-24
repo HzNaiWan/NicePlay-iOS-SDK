@@ -135,6 +135,58 @@ final class SessionTests: XCTestCase {
     private let store = NPMemoryStore()
     private func session() -> NPSessionManager { NPSessionManager(api: newAPI(transport), store: store) }
 
+    func testInstallationChangeClearsOnlySession() async throws {
+        let api = newAPI(transport)
+        let manager = NPSessionManager(api: api, store: store)
+        let guest = manager.guestId
+        transport.ok("/login/guest", userJSON())
+        for replacement in [nil, "invalid", UUID().uuidString] {
+            api.client.deviceId = UUID().uuidString
+            store.set("np.installation", api.client.deviceId)
+            _ = try await manager.loginGuest()
+            manager.validateInstallation()
+            XCTAssertNotNil(manager.cachedUser())
+            store.set("np.installation", replacement)
+            manager.validateInstallation()
+            XCTAssertNil(manager.currentUser)
+            XCTAssertNil(api.client.token)
+            XCTAssertNil(store.string(NPSessionManager.keyUser))
+            XCTAssertEqual(manager.guestId, guest)
+            let restored = try await manager.autoLogin()
+            XCTAssertNil(restored)
+        }
+        XCTAssertEqual(transport.requests.count, 3)
+    }
+
+    func testLegacyReinstallBeforeNewInstallationId() {
+        store.set(NPSessionManager.keyUser, userJSON())
+        session().validateInstallation()
+        XCTAssertNil(store.string(NPSessionManager.keyUser))
+        XCTAssertNil(store.string("np.installation"))
+    }
+
+    func testLegacyUpgradeBindsOnlyAfterTokenValidation() async throws {
+        let api = newAPI(transport)
+        let manager = NPSessionManager(api: api, store: store)
+        api.client.deviceId = UUID().uuidString
+        store.set("np.installation", api.client.deviceId)
+        store.set(NPSessionManager.keyUser, userJSON())
+        manager.validateInstallation()
+        transport.offline = true
+        let offline = try await manager.autoLogin()
+        XCTAssertEqual(offline?.offline, true)
+        XCTAssertEqual(store.string(NPSessionManager.keyUser), userJSON())
+        transport.offline = false
+        transport.ok("/login/token", userJSON(token: "renewed"))
+        let renewed = await manager.syncOffline()
+        XCTAssertEqual(renewed?.token, "renewed")
+        let saved = try XCTUnwrap(store.string(NPSessionManager.keyUser))
+        XCTAssertTrue(saved.contains(api.client.deviceId))
+        let next = session()
+        next.validateInstallation()
+        XCTAssertEqual(next.cachedUser()?.token, "renewed")
+    }
+
     func testGuestIdIsStable() {
         let id = session().guestId
         XCTAssertEqual(id.count, 32)
