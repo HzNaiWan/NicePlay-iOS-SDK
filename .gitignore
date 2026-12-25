@@ -1,9 +1,5 @@
+.DS_Store
+Pods/
+DerivedData/
 .build/
 .swiftpm/
-*.xcodeproj/xcuserdata/
-xcuserdata/
-DerivedData/
-Pods/
-# XcodeGen 生成的示例工程和 Info.plist
-Demo/NicePlayDemo.xcodeproj/
-Demo/Sources/Info.plist

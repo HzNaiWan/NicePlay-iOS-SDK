@@ -1,0 +1,1308 @@
+// swift-interface-format-version: 1.0
+// swift-compiler-version: Apple Swift version 6.4.4 effective-5.10 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)
+// swift-module-flags: -target arm64-apple-ios15.0 -enable-objc-interop -enable-library-evolution -language-mode 5 -O -enable-experimental-feature DebugDescriptionMacro -enable-bare-slash-regex -module-name NicePlaySDK
+// swift-module-flags-ignorable: -no-verify-emitted-module-interface -formal-cxx-interoperability-mode=off -interface-compiler-version 6.4.4
+import AVFoundation
+import AdjustSdk
+import AppTrackingTransparency
+import AuthenticationServices
+import CoreFoundation
+import CoreGraphics
+import FacebookCore
+import FacebookLogin
+import Foundation
+import GoogleMobileAds
+import GoogleSignIn
+import ImageIO
+import ObjectiveC
+import PhotosUI
+import Security
+import StoreKit
+import Swift
+import TikTokOpenAuthSDK
+import TikTokOpenSDKCore
+import UIKit
+import UniformTypeIdentifiers
+import UserMessagingPlatform
+import Vision
+import WebKit
+import _Concurrency
+import _StringProcessing
+import _SwiftConcurrencyShims
+final public class NPAPI : @unchecked Swift::Sendable {
+  final public let client: NicePlaySDK::NPClient
+  public init(client: NicePlaySDK::NPClient)
+  final public func initConfig(trace: NicePlaySDK::NPRequestTrace? = nil) async throws -> NicePlaySDK::NPInitConfig
+  final public func reportAdjust(version: Swift::Int, consent: Swift::Bool, adid: Swift::String?, labels: [Swift::String : Swift::String], expectedToken: Swift::String) async throws
+  final public func reportAdjust(version: Swift::Int, consent: Swift::Bool, adid: Swift::String?, labels: [Swift::String : Swift::String], expectedToken: Swift::String, trackingAuthorized: Swift::Bool, purposeVersion: Swift::Int? = nil, choiceSource: Swift::String? = nil) async throws
+  final public func loginGuest(guestId: Swift::String) async throws -> NicePlaySDK::NPUser
+  final public func loginThird(_ credential: NicePlaySDK::NPCredential) async throws -> NicePlaySDK::NPUser
+  final public func loginToken() async throws -> NicePlaySDK::NPUser
+  final public func bind(_ credential: NicePlaySDK::NPCredential) async throws -> NicePlaySDK::NPBindResult
+  final public func loginSwitch(switchTicket: Swift::String) async throws -> NicePlaySDK::NPUser
+  final public func logout() async throws
+  @discardableResult
+  final public func deleteAccount() async throws -> NicePlaySDK::NPDeleteResult
+  final public func cancelDeleteAccount() async throws -> [NicePlaySDK::NPBind]
+  final public func unbind(authType: Swift::String) async throws -> [NicePlaySDK::NPBind]
+  final public func saveConsent(agreementVersion: Swift::Int?, pushConsent: Swift::Bool?, nightPushConsent: Swift::Bool?) async throws
+  final public func reportRole(event: Swift::String, role: NicePlaySDK::NPRole) async throws
+  final public func profileBinds() async throws -> [NicePlaySDK::NPBind]
+  final public func payChannels() async throws -> [Swift::String]
+  final public func products(trace: NicePlaySDK::NPRequestTrace? = nil) async throws -> [NicePlaySDK::NPProduct]
+  final public func createOrder(payChannel: Swift::String, _ request: NicePlaySDK::NPPurchaseRequest, expectedToken: Swift::String? = nil, trace: NicePlaySDK::NPRequestTrace? = nil) async throws -> NicePlaySDK::NPOrderTicket
+  final public func verifyApple(transactionId: Swift::String, orderId: Swift::String?) async throws -> NicePlaySDK::NPOrder
+  final public func confirmOrder(orderId: Swift::String) async throws -> NicePlaySDK::NPOrder
+  final public func pendingOrders() async throws -> [NicePlaySDK::NPOrder]
+  final public func orderStatus(orderId: Swift::String) async throws -> NicePlaySDK::NPOrder
+  final public func entitlements() async throws -> [Swift::String]
+  final public func adRewardStatus(rewardId: Swift::String) async throws -> NicePlaySDK::NPAdRewardStatus
+  final public func reportErrors(appVersion: Swift::String, deviceModel: Swift::String, osVersion: Swift::String, logs: [[Swift::String : Any]]) async throws
+  final public func logPolicy() async throws -> [Swift::String : Any]
+  final public func uploadLogs(appVersion: Swift::String, deviceModel: Swift::String, osVersion: Swift::String, logs: [[Swift::String : Any]]) async throws
+  final public func notices(language: Swift::String) async throws -> [NicePlaySDK::NPNotice]
+  final public func redeemGift(code: Swift::String, serverId: Swift::Int? = nil, roleId: Swift::String? = nil) async throws -> NicePlaySDK::NPGiftResult
+  @objc deinit
+}
+final public class NPAdPolicy : @unchecked Swift::Sendable {
+  public enum Block : Swift::String {
+    case disabled
+    case removed
+    case protectLevel
+    case protectTime
+    case interval
+    case afterRewarded
+    case cooldown
+    case dailyCap
+    public init?(rawValue: Swift::String)
+    public typealias RawValue = Swift::String
+    public var rawValue: Swift::String {
+      get
+    }
+  }
+  public init(store: any NicePlaySDK::NPStore, clock: @escaping NicePlaySDK::NPClock = npSystemClock, timeZone: Foundation::TimeZone = .current)
+  final public var config: NicePlaySDK::NPAdsConfig {
+    get
+    set
+  }
+  final public var adsRemoved: Swift::Bool {
+    get
+    set
+  }
+  final public var passedLevel: Swift::Int {
+    get
+    set
+  }
+  @discardableResult
+  final public func installTime() -> Swift::Int64
+  final public func checkInterstitial() -> NicePlaySDK::NPAdPolicy.NicePlaySDK::Block?
+  final public func checkRewarded() -> NicePlaySDK::NPAdPolicy.NicePlaySDK::Block?
+  final public func recordInterstitialShown()
+  final public func recordRewardedShown()
+  @objc deinit
+}
+public struct NPAdjustPolicy : Swift::Equatable {
+  public enum Purchase : Swift::String {
+    case off, client, server
+    public init?(rawValue: Swift::String)
+    public typealias RawValue = Swift::String
+    public var rawValue: Swift::String {
+      get
+    }
+  }
+  public static let firstPurchase: Swift::String
+  public let version: Swift::Int
+  public let appToken: Swift::String
+  public let sandbox: Swift::Bool
+  public let purchase: NicePlaySDK::NPAdjustPolicy.NicePlaySDK::Purchase
+  public let tokens: [Swift::String : Swift::String]
+  public let adRevenue: Swift::Bool
+  public let attribution: Swift::Bool
+  public let hosts: Swift::Set<Swift::String>
+  public var needsID: Swift::Bool {
+    get
+  }
+  public var reportToServer: Swift::Bool {
+    get
+  }
+  public static func resolve(raw: [Swift::String : Any], sandbox: Swift::Bool) -> NicePlaySDK::NPAdjustPolicy?
+  public static func positiveVersion(_ raw: Any?) -> Swift::Int?
+  public static func boolean(_ raw: Any?) -> Swift::Bool?
+  public static func validAdid(_ s: Swift::String) -> Swift::Bool
+  public static func validHost(_ s: Swift::String) -> Swift::Bool
+  public func allowsEvent(_ token: Swift::String) -> Swift::Bool
+  public static func safeParameters(_ params: [Swift::String : Swift::String]) -> [Swift::String : Swift::String]
+  public static func labels(_ raw: [Swift::String : Swift::String]) -> [Swift::String : Swift::String]
+  public func deepLink(_ text: Swift::String) -> Foundation::URL?
+  public static func amount(_ raw: Any?) -> Swift::Double?
+  public func purchaseEvent(_ order: NicePlaySDK::NPOrder) -> (token: Swift::String, amount: Swift::Double, currency: Swift::String)?
+  public static func == (a: NicePlaySDK::NPAdjustPolicy, b: NicePlaySDK::NPAdjustPolicy) -> Swift::Bool
+}
+public struct NPAdjustWithdrawals {
+  public init(store: any NicePlaySDK::NPStore)
+  public func pending(_ player: Swift::String) -> Swift::Bool
+  public func mark(_ player: Swift::String)
+  public func acknowledge(_ player: Swift::String)
+  public static func retryDelay(attempt: Swift::Int) -> Swift::UInt64
+}
+public struct NPAdjustBinding {
+  public init(store: any NicePlaySDK::NPStore)
+  public func mayBeBound(_ player: Swift::String) -> Swift::Bool
+  public func awaitingRemoval(_ player: Swift::String) -> Swift::Bool
+  public func begin(_ player: Swift::String) -> Swift::Bool
+  public func pause(_ player: Swift::String)
+  public func clear(_ player: Swift::String)
+}
+public struct NPAdjustDedup {
+  public init(store: any NicePlaySDK::NPStore)
+  public func claim(_ orderId: Swift::String) -> Swift::Bool
+}
+@objc @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPAds : ObjectiveC::NSObject {
+  @_Concurrency::MainActor final public var canOfferRemoveAds: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public var onAdEvent: ((NicePlaySDK::NPAdEvent) -> Swift::Void)?
+  @_Concurrency::MainActor final public func setPassedLevel(_ level: Swift::Int)
+  @_Concurrency::MainActor final public var isRewardedReady: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public var isInterstitialReady: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public func preload()
+  @_Concurrency::MainActor final public func showRewarded(placement: Swift::String, from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPRewardResult
+  @_Concurrency::MainActor final public func confirmReward(rewardId: Swift::String) async throws -> NicePlaySDK::NPAdRewardStatus
+  @discardableResult
+  @_Concurrency::MainActor final public func showInterstitial(placement: Swift::String, from presenter: UIKit::UIViewController? = nil) async -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func showBanner(top: Swift::Bool = false, from presenter: UIKit::UIViewController? = nil) async -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func hideBanner() -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func loadAppOpen() async -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func showAppOpen(placement: Swift::String, from presenter: UIKit::UIViewController? = nil) async -> Swift::Bool
+  @objc deinit
+}
+extension NicePlaySDK::NPAds : GoogleMobileAds::BannerViewDelegate {
+  @_Concurrency::MainActor @preconcurrency @objc final public func bannerViewDidReceiveAd(_ bannerView: GoogleMobileAds::BannerView)
+  @_Concurrency::MainActor @preconcurrency @objc final public func bannerView(_ bannerView: GoogleMobileAds::BannerView, didFailToReceiveAdWithError error: any Swift::Error)
+}
+extension NicePlaySDK::NPAds : GoogleMobileAds::FullScreenContentDelegate {
+  @objc nonisolated final public func adWillPresentFullScreenContent(_ ad: any GoogleMobileAds::FullScreenPresentingAd)
+  @objc nonisolated final public func adDidDismissFullScreenContent(_ ad: any GoogleMobileAds::FullScreenPresentingAd)
+  @objc nonisolated final public func ad(_ ad: any GoogleMobileAds::FullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: any Swift::Error)
+}
+final public class NPAgreement : @unchecked Swift::Sendable {
+  public static let keyLegacy: Swift::String
+  public static let keyVersion: Swift::String
+  public static let keyPush: Swift::String
+  public static let keyNightPush: Swift::String
+  public static let keySynced: Swift::String
+  public init(store: any NicePlaySDK::NPStore)
+  final public var acceptedVersion: Swift::Int {
+    get
+  }
+  final public var pushConsent: Swift::Bool? {
+    get
+  }
+  final public var nightPushConsent: Swift::Bool? {
+    get
+  }
+  final public func usesKrTerms(_ config: NicePlaySDK::NPPrivacyConfig, region: Swift::String) -> Swift::Bool
+  final public func needsPrompt(_ config: NicePlaySDK::NPPrivacyConfig, region: Swift::String) -> Swift::Bool
+  final public func accept(version: Swift::Int, pushConsent: Swift::Bool? = nil, nightPushConsent: Swift::Bool? = nil)
+  final public func setPushConsent(_ pushConsent: Swift::Bool?, nightPushConsent: Swift::Bool?)
+  @discardableResult
+  final public func sync(api: NicePlaySDK::NPAPI, userId: Swift::String) async -> Swift::Bool
+  @objc deinit
+}
+@_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPAnalytics {
+  @_Concurrency::MainActor final public func setConsent(firebase: Swift::Bool, adjust: Swift::Bool)
+  @_Concurrency::MainActor final public func setConsent(firebase: Swift::Bool, adjust: Swift::Bool, diagnostics: Swift::Bool)
+  @_Concurrency::MainActor final public func firebaseDidConfigure()
+  @_Concurrency::MainActor final public var onEvent: ((_ name: Swift::String, _ params: [Swift::String : Swift::String]) -> Swift::Void)?
+  @_Concurrency::MainActor final public var attribution: [Swift::String : Swift::String] {
+    get
+  }
+  @_Concurrency::MainActor final public var adid: Swift::String? {
+    get
+  }
+  @_Concurrency::MainActor final public var lastDeepLink: Swift::String? {
+    get
+  }
+  @_Concurrency::MainActor final public var onAttributionChanged: (([Swift::String : Swift::String]) -> Swift::Void)? {
+    get
+    set
+  }
+  @_Concurrency::MainActor final public var onDeepLink: ((Swift::String, Swift::Bool) -> Swift::Void)? {
+    get
+    set
+  }
+  @discardableResult
+  @_Concurrency::MainActor final public func handleDeepLink(_ url: Swift::String) -> Swift::Bool
+  @_Concurrency::MainActor final public func trackEvent(_ eventToken: Swift::String, params: [Swift::String : Swift::String]? = nil)
+  @objc deinit
+}
+public let npSDKVersion: Swift::String
+public struct NPConfig {
+  public var baseURL: Swift::String
+  public var appId: Swift::String
+  public var appKey: Swift::String
+  public var platform: Swift::String
+  public var sdkVersion: Swift::String
+  public var appVersion: Swift::String
+  public var deviceId: Swift::String
+  public var country: Swift::String
+  public var language: Swift::String
+  public init(baseURL: Swift::String, appId: Swift::String, appKey: Swift::String)
+}
+final public class NPClient : @unchecked Swift::Sendable {
+  public static let clientPrefix: Swift::String
+  final public let config: NicePlaySDK::NPConfig
+  final public let support: NicePlaySDK::NPSupport
+  final public let startupDiagnostics: NicePlaySDK::NPStartupDiagnostics
+  public init(config: NicePlaySDK::NPConfig, languages: NicePlaySDK::NPLanguage? = nil, transport: any NicePlaySDK::NPTransport = NPURLSessionTransport(), clock: @escaping NicePlaySDK::NPClock = npSystemClock)
+  final public var timeOffsetMillis: Swift::Int64 {
+    get
+    set
+  }
+  final public var token: Swift::String? {
+    get
+    set
+  }
+  final public var deviceId: Swift::String {
+    get
+    set
+  }
+  final public var onSessionRejected: ((NicePlaySDK::NPError) -> Swift::Void)? {
+    get
+    set
+  }
+  final public var logger: ((Swift::String) -> Swift::Void)? {
+    get
+    set
+  }
+  final public var requestLog: ((Swift::String, Swift::String) -> Swift::Void)? {
+    get
+    set
+  }
+  final public func serverNow() -> Swift::Int64
+  final public func flushStartupDiagnostic() async
+  @discardableResult
+  final public func call(_ method: Swift::String, _ path: Swift::String, body: [Swift::String : Any]? = nil, requireLogin: Swift::Bool = false, expectedToken: Swift::String? = nil, trace: NicePlaySDK::NPRequestTrace? = nil) async throws -> Any?
+  public static func randomHex(_ byteCount: Swift::Int) -> Swift::String
+  @objc deinit
+}
+public struct NPError : Swift::Error, Swift::CustomStringConvertible, Swift::Equatable {
+  public let code: Swift::Int
+  public let message: Swift::String
+  public init(_ code: Swift::Int, _ message: Swift::String)
+  public var isNetwork: Swift::Bool {
+    get
+  }
+  public var isCancelled: Swift::Bool {
+    get
+  }
+  public var description: Swift::String {
+    get
+  }
+  public static func == (a: NicePlaySDK::NPError, b: NicePlaySDK::NPError) -> Swift::Bool
+}
+public enum NPErrorCode {
+  public static let network: Swift::Int
+  public static let cancelled: Swift::Int
+  public static let notInitialized: Swift::Int
+  public static let notLoggedIn: Swift::Int
+  public static let provider: Swift::Int
+  public static let store: Swift::Int
+  public static let ad: Swift::Int
+  public static let badResponse: Swift::Int
+  public static let busy: Swift::Int
+  public static let badRequest: Swift::Int
+  public static let purposePolicyChanged: Swift::Int
+  public static let serverTimestamp: Swift::Int
+  public static let serverTokenInvalid: Swift::Int
+  public static let serverBanned: Swift::Int
+  public static let serverAccountDeleted: Swift::Int
+  public static let serverLastAuth: Swift::Int
+  public static let serverPurchaseInvalid: Swift::Int
+  public static let serverPurchasePending: Swift::Int
+  public static let serverProductMismatch: Swift::Int
+  public static let serverStoreUnavailable: Swift::Int
+  public static let serverAlreadyOwned: Swift::Int
+  public static let serverOrderStateInvalid: Swift::Int
+  public static let serverGuestPayDisabled: Swift::Int
+}
+final public class NPErrorReporter : @unchecked Swift::Sendable {
+  public enum LogType {
+    public static let login: Swift::String
+    public static let pay: Swift::String
+    public static let ad: Swift::String
+    public static let network: Swift::String
+    public static let other: Swift::String
+  }
+  public static let batchSize: Swift::Int
+  public static let maxQueue: Swift::Int
+  final public func setDiagnosticsOwner(_ token: Swift::String?, policy: NicePlaySDK::NPPurposePolicy? = nil)
+  public init(api: NicePlaySDK::NPAPI, appVersion: Swift::String, deviceModel: Swift::String, osVersion: Swift::String)
+  final public func add(type: Swift::String, code: Swift::String, message: Swift::String?, detail: Swift::String? = nil, traceId: Swift::String? = nil)
+  final public var pendingCount: Swift::Int {
+    get
+  }
+  final public func flush() async
+  @objc deinit
+}
+@_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPFeatures {
+  @discardableResult
+  @_Concurrency::MainActor final public func setFloating(visible: Swift::Bool) -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func openWeb(_ page: NicePlaySDK::NPWebPage, from presenter: UIKit::UIViewController? = nil) -> Swift::Bool
+  @_Concurrency::MainActor final public func share(type: NicePlaySDK::NPShareType, value: Swift::String, text: Swift::String = "", from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPShareStatus
+  @objc deinit
+}
+public enum NPWebPage : Swift::String {
+  case activity, support
+  public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    get
+  }
+}
+public enum NPShareType : Swift::String {
+  case link, image, video
+  public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    get
+  }
+}
+public enum NPShareStatus : Swift::String {
+  case shared, cancelled, handedOff
+  public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    get
+  }
+}
+public enum NPFeatureRules {
+  public static func webURL(_ page: NicePlaySDK::NPWebPage, config: NicePlaySDK::NPPrivacyConfig) -> Foundation::URL?
+  public static func allowsNavigation(_ url: Foundation::URL, origin: Foundation::URL) -> Swift::Bool
+  public static func supportURL(_ text: Swift::String) -> Foundation::URL?
+  public static func supportEmailURL(_ address: Swift::String) -> Foundation::URL?
+  public static func shareURL(_ text: Swift::String) -> Foundation::URL?
+  public static func localMediaURL(_ text: Swift::String, type: NicePlaySDK::NPShareType, roots: [Foundation::URL]) -> Foundation::URL?
+}
+public struct NPAppOpenPolicy {
+  public init()
+  public mutating func didEnterBackground()
+  public mutating func didShow(now: Foundation::TimeInterval)
+  public func canShow(loaded: Foundation::TimeInterval, now: Foundation::TimeInterval, interval: Swift::Int) -> Swift::Bool
+}
+public enum NPQRStatus : Swift::String {
+  case pending, denied, approved, expired
+  public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    get
+  }
+}
+public struct NPQRChallenge : Swift::CustomStringConvertible {
+  public let expiresIn: Swift::Int
+  public var qrText: Swift::String {
+    get
+  }
+  public var description: Swift::String {
+    get
+  }
+  public static func parse(_ text: Swift::String) -> Swift::String?
+}
+public struct NPQRPoll : Swift::CustomStringConvertible {
+  public let status: NicePlaySDK::NPQRStatus
+  public var description: Swift::String {
+    get
+  }
+}
+final public class NPLanguage : @unchecked Swift::Sendable {
+  public static func privacyLanguage(_ region: Swift::String?) -> Swift::String
+  public init(device: @escaping @Sendable () -> [Swift::String] = { Locale.preferredLanguages })
+  final public func setLanguage(_ language: Swift::String)
+  final public var tag: Swift::String {
+    get
+  }
+  final public var tableKey: Swift::String {
+    get
+  }
+  @objc deinit
+}
+final public class NPLogUploader : @unchecked Swift::Sendable {
+  public static let batchSize: Swift::Int
+  public static let maxQueue: Swift::Int
+  public static let maxMessage: Swift::Int
+  @discardableResult
+  final public func setDiagnosticsOwner(_ token: Swift::String?, policy: NicePlaySDK::NPPurposePolicy? = nil) -> Swift::Bool
+  public init(api: NicePlaySDK::NPAPI, appVersion: Swift::String, deviceModel: Swift::String, osVersion: Swift::String)
+  final public var activeUntil: Swift::Int64 {
+    get
+  }
+  final public var active: Swift::Bool {
+    get
+  }
+  @discardableResult
+  final public func refreshPolicy() async -> Swift::Bool
+  final public func add(level: Swift::String, message: Swift::String, traceId: Swift::String? = nil)
+  final public var pendingCount: Swift::Int {
+    get
+  }
+  final public func flush() async
+  @objc deinit
+}
+public enum NPAuthType {
+  public static let guest: Swift::String
+  public static let google: Swift::String
+  public static let facebook: Swift::String
+  public static let tiktok: Swift::String
+  public static let apple: Swift::String
+}
+public enum NPPayChannel {
+  public static let apple: Swift::String
+  public static let google: Swift::String
+  public static let mycard: Swift::String
+}
+public struct NPLoginChannel {
+  public let channel: Swift::String
+  public let params: [Swift::String : Any]
+  public var clientIds: [Swift::String] {
+    get
+  }
+  public var facebookAppId: Swift::String {
+    get
+  }
+  public var tiktokClientKey: Swift::String {
+    get
+  }
+  public var tiktokRedirectUri: Swift::String {
+    get
+  }
+}
+public struct NPAdsConfig : Swift::Equatable {
+  public let enabled: Swift::Bool
+  public let admobAppId: Swift::String
+  public let bannerUnitId: Swift::String
+  public let appOpenUnitId: Swift::String
+  public let appOpenIntervalSeconds: Swift::Int
+  public let rewardedUnitId: Swift::String
+  public let interstitialUnitId: Swift::String
+  public let interstitialProtectLevel: Swift::Int
+  public let interstitialProtectMinutes: Swift::Int
+  public let interstitialIntervalSeconds: Swift::Int
+  public let interstitialDailyCap: Swift::Int
+  public let interstitialAfterRewardedSeconds: Swift::Int
+  public let rewardedDailyCap: Swift::Int
+  public let rewardedCooldownSeconds: Swift::Int
+  public let removeAdsProductCode: Swift::String
+  public let serverVerify: Swift::Bool
+  public let testDeviceIds: [Swift::String]
+  public init(json: [Swift::String : Any]?)
+  public static func == (a: NicePlaySDK::NPAdsConfig, b: NicePlaySDK::NPAdsConfig) -> Swift::Bool
+}
+public struct NPPrivacyConfig : Swift::Equatable {
+  public let privacyPolicyUrl: Swift::String
+  public let termsUrl: Swift::String
+  public let floatingEnabled: Swift::Bool
+  public let embeddedWebEnabled: Swift::Bool
+  public let shareEnabled: Swift::Bool
+  public let qrLoginEnabled: Swift::Bool
+  public let activityUrl: Swift::String
+  public let webAllowedHosts: [Swift::String]
+  public let supportUrl: Swift::String
+  public let supportEmail: Swift::String
+  public let consentEnabled: Swift::Bool
+  public let attEnabled: Swift::Bool
+  public let agreementRequired: Swift::Bool
+  public let deleteAccountEnabled: Swift::Bool
+  public let agreementVersion: Swift::Int
+  public let krTermsEnabled: Swift::Bool
+  public let deleteCoolingDays: Swift::Int
+  public let guestPayEnabled: Swift::Bool
+  public init(json: [Swift::String : Any]?)
+  public static func == (a: NicePlaySDK::NPPrivacyConfig, b: NicePlaySDK::NPPrivacyConfig) -> Swift::Bool
+}
+public struct NPInitConfig {
+  public let raw: [Swift::String : Any]
+  public let appId: Swift::String
+  public let gameName: Swift::String
+  public let serverTime: Swift::Int64
+  public let loginChannels: [NicePlaySDK::NPLoginChannel]
+  public let ads: NicePlaySDK::NPAdsConfig
+  public let privacy: NicePlaySDK::NPPrivacyConfig
+  public init(raw: [Swift::String : Any])
+  public func loginChannel(_ channel: Swift::String) -> NicePlaySDK::NPLoginChannel?
+}
+public struct NPBind : Swift::Equatable {
+  public let authType: Swift::String
+  public let nickname: Swift::String
+  public let avatar: Swift::String
+  public static func == (a: NicePlaySDK::NPBind, b: NicePlaySDK::NPBind) -> Swift::Bool
+}
+public struct NPUser : Swift::Equatable {
+  public let userId: Swift::String
+  public let token: Swift::String
+  public let expireAt: Swift::Int64
+  public let authType: Swift::String
+  public let newUser: Swift::Bool
+  public let binds: [NicePlaySDK::NPBind]
+  public let offline: Swift::Bool
+  public let deleteAt: Swift::Int64
+  public let loginReason: Swift::String
+  public var isGuest: Swift::Bool {
+    get
+  }
+  public var isDeletionPending: Swift::Bool {
+    get
+  }
+  public func with(binds: [NicePlaySDK::NPBind]? = nil, offline: Swift::Bool? = nil, deleteAt: Swift::Int64? = nil, loginReason: Swift::String? = nil, newUser: Swift::Bool = false) -> NicePlaySDK::NPUser
+  public func reason(_ loginReason: Swift::String) -> NicePlaySDK::NPUser
+  public static func == (a: NicePlaySDK::NPUser, b: NicePlaySDK::NPUser) -> Swift::Bool
+}
+public enum NPLoginReason {
+  public static let login: Swift::String
+  public static let auto: Swift::String
+  public static let switched: Swift::String
+  public static let resync: Swift::String
+}
+public enum NPRoleEvent {
+  public static let create: Swift::String
+  public static let enter: Swift::String
+  public static let levelUp: Swift::String
+  public static let exit: Swift::String
+}
+public struct NPRole : Swift::Equatable {
+  public var roleId: Swift::String
+  public var roleName: Swift::String?
+  public var serverId: Swift::String?
+  public var serverName: Swift::String?
+  public var level: Swift::Int?
+  public var vipLevel: Swift::Int?
+  public init(roleId: Swift::String, roleName: Swift::String? = nil, serverId: Swift::String? = nil, serverName: Swift::String? = nil, level: Swift::Int? = nil, vipLevel: Swift::Int? = nil)
+  public static func == (a: NicePlaySDK::NPRole, b: NicePlaySDK::NPRole) -> Swift::Bool
+}
+public enum NPEvents {
+  public static let loginBegin: Swift::String
+  public static let login: Swift::String
+  public static let register: Swift::String
+  public static let loginFailed: Swift::String
+  public static let bind: Swift::String
+  public static let agreementAccepted: Swift::String
+  public static let roleCreate: Swift::String
+  public static let enterGame: Swift::String
+  public static let firstEnterGame: Swift::String
+  public static let levelUp: Swift::String
+  public static let exitGame: Swift::String
+  public static let purchaseStart: Swift::String
+  public static let purchaseSuccess: Swift::String
+  public static let purchaseFailed: Swift::String
+  public static let purchaseCancelled: Swift::String
+  public static let adRewarded: Swift::String
+  public static let adInterstitialShown: Swift::String
+}
+public struct NPDeleteResult : Swift::Equatable {
+  public let deleted: Swift::Bool
+  public let deleteAt: Swift::Int64
+  public static func == (a: NicePlaySDK::NPDeleteResult, b: NicePlaySDK::NPDeleteResult) -> Swift::Bool
+}
+public struct NPCredential {
+  public let authType: Swift::String
+  public var idToken: Swift::String?
+  public var accessToken: Swift::String?
+  public var authCode: Swift::String?
+  public var codeVerifier: Swift::String?
+  public var nonce: Swift::String?
+  public init(authType: Swift::String, idToken: Swift::String? = nil, accessToken: Swift::String? = nil, authCode: Swift::String? = nil, codeVerifier: Swift::String? = nil, nonce: Swift::String? = nil)
+}
+public struct NPBindResult {
+  public let status: Swift::String
+  public let binds: [NicePlaySDK::NPBind]
+  public let switchTicket: Swift::String
+  public let conflictUserId: Swift::String
+  public var isConflict: Swift::Bool {
+    get
+  }
+}
+public struct NPProduct {
+  public let productCode: Swift::String
+  public let name: Swift::String
+  public let type: Swift::Int
+  public let price: Swift::Double
+  public let currency: Swift::String
+  public let googleProductId: Swift::String
+  public let appleProductId: Swift::String
+  public let owned: Swift::Bool
+  public var localizedPrice: Swift::String
+  public var isConsumable: Swift::Bool {
+    get
+  }
+}
+public struct NPPurchaseRequest {
+  public var productCode: Swift::String
+  public var serverId: Swift::Int?
+  public var roleId: Swift::String?
+  public var roleName: Swift::String?
+  public var cpOrderId: Swift::String?
+  public var extra: Swift::String?
+  public var opsContext: [Swift::String : Swift::String]?
+  public init(productCode: Swift::String, serverId: Swift::Int? = nil, roleId: Swift::String? = nil, roleName: Swift::String? = nil, cpOrderId: Swift::String? = nil, extra: Swift::String? = nil, opsContext: [Swift::String : Swift::String]? = nil)
+  public func withRole(_ role: NicePlaySDK::NPRole?) -> NicePlaySDK::NPPurchaseRequest
+}
+public struct NPOrderTicket {
+  public let orderId: Swift::String
+  public let productCode: Swift::String
+  public let storeProductId: Swift::String
+  public let appAccountToken: Swift::String
+  public let payUrl: Swift::String
+}
+public struct NPOrder {
+  public let orderId: Swift::String
+  public let productCode: Swift::String
+  public let productType: Swift::Int
+  public let payChannel: Swift::String
+  public let status: Swift::Int
+  public let deliveryMode: Swift::Int
+  public let deliveryStatus: Swift::Int
+  public let needClientDeliver: Swift::Bool
+  public let sandbox: Swift::Bool
+  public let paidAmount: Swift::Double?
+  public let paidCurrency: Swift::String
+  public let cpOrderId: Swift::String
+  public let extra: Swift::String
+  public var isPaid: Swift::Bool {
+    get
+  }
+}
+public struct NPNotice {
+  public let id: Swift::Int64
+  public let title: Swift::String
+  public let content: Swift::String
+  public let popup: Swift::Bool
+  public let updateTime: Swift::Int64
+}
+public struct NPItem : Swift::Equatable {
+  public let itemId: Swift::String
+  public let count: Swift::Int64
+  public static func == (a: NicePlaySDK::NPItem, b: NicePlaySDK::NPItem) -> Swift::Bool
+}
+public struct NPGiftResult {
+  public let batchId: Swift::Int64
+  public let batchName: Swift::String
+  public let items: [NicePlaySDK::NPItem]
+}
+public struct NPAdRewardStatus {
+  public let verified: Swift::Bool
+  public let rewardItem: Swift::String
+  public let rewardAmount: Swift::Int
+  public let transactionId: Swift::String
+}
+@_Concurrency::MainActor final public class NPOps {
+  @_Concurrency::MainActor final public var onReconfirmationRequired: (() -> Swift::Void)?
+  @_Concurrency::MainActor final public var onPolicyStale: (() -> Swift::Void)?
+  @_Concurrency::MainActor final public func applyPurposePolicy(_ next: NicePlaySDK::NPPurposePolicy?)
+  @_Concurrency::MainActor final public var droppedOnConfigChange: Swift::Int {
+    get
+  }
+  @_Concurrency::MainActor public init(client: NicePlaySDK::NPClient, store: any NicePlaySDK::NPStore, directory: Foundation::URL? = nil, upload: any NicePlaySDK::NPTransport = NPURLSessionTransport(rejectRedirects: true), automatic: Swift::Bool = true, agreementVersion: @escaping () -> Swift::Int = { 1 }, allowsCollection: @escaping () -> Swift::Bool = { true }, privacy: @escaping () -> Swift::Bool)
+  @objc deinit
+  @_Concurrency::MainActor final public func matches(playerId: Swift::String, token: Swift::String) -> Swift::Bool
+  @_Concurrency::MainActor final public func accountDeleted(playerId: Swift::String)
+  @_Concurrency::MainActor final public func session(playerId: Swift::String?, token login: Swift::String?)
+  @_Concurrency::MainActor final public func privacyChanged()
+  @_Concurrency::MainActor final public func applyPreferenceDefaults(requireExplicitConsent: Swift::Bool)
+  @_Concurrency::MainActor final public var needsDecision: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public var selection: Swift::Bool {
+    get
+  }
+  @discardableResult
+  @_Concurrency::MainActor final public func setConsent(_ granted: Swift::Bool) -> Swift::Bool
+  @_Concurrency::MainActor final public var consentStatus: Swift::String {
+    get
+  }
+  @_Concurrency::MainActor final public var status: Swift::String {
+    get
+  }
+  @_Concurrency::MainActor final public func setForeground(_ value: Swift::Bool)
+  @_Concurrency::MainActor final public func setPlayable(_ value: Swift::Bool)
+  nonisolated public static func checkoutContext(_ input: [Swift::String : Swift::String]?) -> [Swift::String : Swift::String]?
+  @_Concurrency::MainActor final public func allowsCheckout(playerId: Swift::String) -> Swift::Bool
+  @_Concurrency::MainActor final public func checkoutStarted(playerId: Swift::String, orderId: Swift::String)
+  @discardableResult
+  @_Concurrency::MainActor final public func reportOfferView(productId: Swift::String, viewId: Swift::String, entryScene: Swift::String, blockId: Swift::String? = nil) async -> Swift::String
+  @discardableResult
+  @_Concurrency::MainActor final public func report(_ eventName: Swift::String, params: [Swift::String : Any], boardId: Swift::String? = nil, eventId: Swift::String = UUID().uuidString) async -> Swift::String
+}
+@_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPPay {
+  @_Concurrency::MainActor final public func hasEntitlement(_ productCode: Swift::String) -> Swift::Bool
+  @_Concurrency::MainActor final public func queryProducts() async throws -> [NicePlaySDK::NPProduct]
+  @_Concurrency::MainActor final public func purchase(_ request: NicePlaySDK::NPPurchaseRequest, from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPOrder
+  @discardableResult
+  @_Concurrency::MainActor final public func recoverPurchases() async throws -> [NicePlaySDK::NPOrder]
+  @discardableResult
+  @_Concurrency::MainActor final public func restorePurchases() async throws -> [NicePlaySDK::NPOrder]
+  @discardableResult
+  @_Concurrency::MainActor final public func confirmDelivered(orderId: Swift::String) async throws -> NicePlaySDK::NPOrder
+  @_Concurrency::MainActor final public func pendingDeliveries() async throws -> [NicePlaySDK::NPOrder]
+  @objc deinit
+}
+@_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPPrivacy {
+  @_Concurrency::MainActor final public var policyStatus: NicePlaySDK::NPPrivacyPolicyStatus {
+    get
+  }
+  @_Concurrency::MainActor final public var canRequestAds: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public var isPrivacyOptionsRequired: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public var isAgreementAccepted: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public var pushConsent: Swift::Bool? {
+    get
+  }
+  @_Concurrency::MainActor final public var nightPushConsent: Swift::Bool? {
+    get
+  }
+  @_Concurrency::MainActor final public func setPushConsent(_ pushConsent: Swift::Bool?, nightPushConsent: Swift::Bool?)
+  @_Concurrency::MainActor final public var isTrackingAuthorized: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public func requestAgreement(from presenter: UIKit::UIViewController? = nil) async -> Swift::Bool
+  @_Concurrency::MainActor final public func requestConsent(from presenter: UIKit::UIViewController? = nil) async
+  @_Concurrency::MainActor final public func requestTracking() async
+  @discardableResult
+  @_Concurrency::MainActor final public func requestTrackingAuthorization() async -> Swift::Bool
+  @_Concurrency::MainActor final public var preferences: NicePlaySDK::NPPrivacyPreferences {
+    get
+  }
+  @_Concurrency::MainActor final public var mayConfigureFirebase: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor final public func setPreferences(_ value: NicePlaySDK::NPPrivacyPreferences) throws
+  @_Concurrency::MainActor final public func showPreferences(from presenter: UIKit::UIViewController? = nil) async throws
+  @_Concurrency::MainActor final public func showPrivacyOptions(from presenter: UIKit::UIViewController? = nil) async
+  @discardableResult
+  @_Concurrency::MainActor final public func openPrivacyPolicy() -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func openTerms() -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor final public func openSupport() -> Swift::Bool
+  @objc deinit
+}
+public struct NPPrivacyPreferences : Swift::Equatable, Swift::Sendable {
+  public var firebase: Swift::Bool
+  public var adjust: Swift::Bool
+  public var diagnostics: Swift::Bool
+  public var ops: Swift::Bool
+  public init(firebase: Swift::Bool, adjust: Swift::Bool, diagnostics: Swift::Bool, ops: Swift::Bool)
+  public init(requireExplicitConsent: Swift::Bool = false)
+  public init?(arguments: [Swift::String : Any])
+  public static func == (a: NicePlaySDK::NPPrivacyPreferences, b: NicePlaySDK::NPPrivacyPreferences) -> Swift::Bool
+}
+public struct NPPreferenceResolution : Swift::Equatable, Swift::Sendable {
+  public let value: NicePlaySDK::NPPrivacyPreferences
+  public let ask: Swift::Set<NicePlaySDK::NPDataPurpose>
+  public let explicit: Swift::Set<NicePlaySDK::NPDataPurpose>
+  public let automatic: Swift::Set<NicePlaySDK::NPDataPurpose>
+  public func permits(_ purpose: NicePlaySDK::NPDataPurpose, policy: NicePlaySDK::NPPurposePolicy?) -> Swift::Bool
+  public static func == (a: NicePlaySDK::NPPreferenceResolution, b: NicePlaySDK::NPPreferenceResolution) -> Swift::Bool
+}
+final public class NPPreferenceStore {
+  final public let defaults: NicePlaySDK::NPPrivacyPreferences
+  public init(store: any NicePlaySDK::NPStore, requireExplicitConsent: Swift::Bool)
+  final public func hasRecord(player: Swift::String) -> Swift::Bool
+  final public func preferences(player: Swift::String, version: Swift::Int, ops: Swift::Bool, staged: NicePlaySDK::NPPrivacyPreferences? = nil) -> NicePlaySDK::NPPrivacyPreferences
+  final public func resolve(player: Swift::String, version: Swift::Int, policy: NicePlaySDK::NPPurposePolicy?, ops: Swift::Bool, staged: NicePlaySDK::NPPrivacyPreferences? = nil) -> NicePlaySDK::NPPreferenceResolution
+  final public func save(_ value: NicePlaySDK::NPPrivacyPreferences, player: Swift::String, version: Swift::Int, explicitAnalytics: Swift::Bool = false, commitOps: () -> Swift::Bool = { true }) -> Swift::Bool
+  final public func saveDecisions(_ value: NicePlaySDK::NPPrivacyPreferences, player: Swift::String, version: Swift::Int, policy: NicePlaySDK::NPPurposePolicy?, fields: Swift::Set<NicePlaySDK::NPDataPurpose>, commitOps: () -> Swift::Bool = { true }) -> Swift::Bool
+  final public func delete(player: Swift::String)
+  @objc deinit
+}
+public enum NPPurchaseRules {
+  public static func validateBuyer(_ user: NicePlaySDK::NPUser?) throws
+  public static func validateBuyer(_ user: NicePlaySDK::NPUser?, guestPayEnabled: Swift::Bool) throws
+  public static func validateSettlement(_ order: NicePlaySDK::NPOrder, expectedOrderId: Swift::String?) throws
+  public static func canFinish(_ order: NicePlaySDK::NPOrder) -> Swift::Bool
+  public enum Next {
+    case retryLater
+    case retryAfterReview
+    public static func == (a: NicePlaySDK::NPPurchaseRules.NicePlaySDK::Next, b: NicePlaySDK::NPPurchaseRules.NicePlaySDK::Next) -> Swift::Bool
+    public func hash(into hasher: inout Swift::Hasher)
+    public var hashValue: Swift::Int {
+      get
+    }
+  }
+  public static func afterVerifyFailure(_ error: NicePlaySDK::NPError) -> NicePlaySDK::NPPurchaseRules.NicePlaySDK::Next
+}
+final public class NPPurchaseRetryBook {
+  public init(store: any NicePlaySDK::NPStore)
+  final public func shouldAttempt(_ transaction: Swift::UInt64, player: Swift::String, manual: Swift::Bool, now: Foundation::TimeInterval = Date().timeIntervalSince1970) -> Swift::Bool
+  final public func record(_ transaction: Swift::UInt64, player: Swift::String, error: NicePlaySDK::NPError?, now: Foundation::TimeInterval = Date().timeIntervalSince1970)
+  @objc deinit
+}
+public enum NPDataPurpose : Swift::String, Swift::CaseIterable, Swift::Sendable {
+  case firebase, adjust, diagnostics, ops
+  public init?(rawValue: Swift::String)
+  public typealias AllCases = [NicePlaySDK::NPDataPurpose]
+  public typealias RawValue = Swift::String
+  nonisolated public static var allCases: [NicePlaySDK::NPDataPurpose] {
+    get
+  }
+  public var rawValue: Swift::String {
+    get
+  }
+}
+public struct NPPurposePolicy : Swift::Equatable, Swift::Sendable {
+  public enum Rule : Swift::String, Swift::Sendable {
+    case defaultOn
+    case ask
+    case off
+    public init?(rawValue: Swift::String)
+    public typealias RawValue = Swift::String
+    public var rawValue: Swift::String {
+      get
+    }
+  }
+  public let version: Swift::Int
+  public let region: Swift::String
+  public let ttlSeconds: Swift::Int
+  public init?(online: [Swift::String : Any]?, requireExplicitConsent: Swift::Bool, now: Swift::Int64 = npSystemClock())
+  public func valid(at now: Swift::Int64 = npSystemClock()) -> Swift::Bool
+  public func sameRules(as other: NicePlaySDK::NPPurposePolicy) -> Swift::Bool
+  public func remainingMillis(at now: Swift::Int64 = npSystemClock()) -> Swift::Int64
+  public func rule(_ purpose: NicePlaySDK::NPDataPurpose, at now: Swift::Int64 = npSystemClock()) -> NicePlaySDK::NPPurposePolicy.NicePlaySDK::Rule
+  public func permits(_ purpose: NicePlaySDK::NPDataPurpose, choice: Swift::Bool?, at now: Swift::Int64 = npSystemClock()) -> Swift::Bool
+  public static func == (a: NicePlaySDK::NPPurposePolicy, b: NicePlaySDK::NPPurposePolicy) -> Swift::Bool
+}
+public struct NPPurposeRefreshCooldown : Swift::Sendable {
+  public init()
+  public mutating func rejected(_ policy: NicePlaySDK::NPPurposePolicy, uptime: Foundation::TimeInterval) -> Swift::UInt64
+  public func remaining(uptime: Foundation::TimeInterval) -> Swift::UInt64?
+}
+public struct NPPrivacyPolicyStatus : Swift::Equatable, Swift::Sendable {
+  public let version: Swift::Int
+  public let region: Swift::String
+  public let opsStatus: Swift::String
+  public let pending: Swift::Bool
+  public init(policy: NicePlaySDK::NPPurposePolicy?, opsStatus: Swift::String, awaitingChoice: Swift::Bool)
+  public static func == (a: NicePlaySDK::NPPrivacyPolicyStatus, b: NicePlaySDK::NPPrivacyPolicyStatus) -> Swift::Bool
+}
+extension NicePlaySDK::NPPrivacyPreferences {
+  public subscript(purpose: NicePlaySDK::NPDataPurpose) -> Swift::Bool {
+    get
+    set
+  }
+}
+@_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPQRLogin {
+  @_Concurrency::MainActor final public func create() async throws -> NicePlaySDK::NPQRChallenge
+  @_Concurrency::MainActor final public func poll() async throws -> NicePlaySDK::NPQRStatus
+  @_Concurrency::MainActor final public func confirm(qrText: Swift::String, from presenter: UIKit::UIViewController? = nil) async throws -> Swift::Bool
+  @_Concurrency::MainActor final public func pick(from presenter: UIKit::UIViewController? = nil) async throws -> Swift::Bool
+  @objc deinit
+}
+public enum NPRedactor {
+  public static let mask: Swift::String
+  public static func redact(_ text: Swift::String?) -> Swift::String
+}
+extension NicePlaySDK::NPAdsConfig {
+  public func removalStatus(owned: Swift::Set<Swift::String>?) -> Swift::Bool?
+  public var matchesInstalledApp: Swift::Bool {
+    get
+  }
+  public func matchesApp(_ installed: Swift::String?) -> Swift::Bool
+  public var hasForcedPlacement: Swift::Bool {
+    get
+  }
+  public func configurationIssue(installed: Swift::String?, umpRequired: Swift::Bool) -> NicePlaySDK::NPSupportCode?
+  public func canOfferRemoveAds(installed: Swift::String?, mayRequestAds: Swift::Bool, online: Swift::Bool, products: [NicePlaySDK::NPProduct], entitlements: Swift::Set<Swift::String>?) -> Swift::Bool
+}
+public actor NPRoleTracker {
+  public static let keyLast: Swift::String
+  public static let keyPending: Swift::String
+  public static let keyEntered: Swift::String
+  public init(api: NicePlaySDK::NPAPI, store: any NicePlaySDK::NPStore)
+  nonisolated public var lastRole: NicePlaySDK::NPRole? {
+    get
+  }
+  @discardableResult
+  public func report(event: Swift::String, role: NicePlaySDK::NPRole, online: Swift::Bool) async throws -> Swift::Bool
+  public func flush() async
+  public func clear()
+  @objc deinit
+  @_semantics("defaultActor") nonisolated final public var unownedExecutor: _Concurrency::UnownedSerialExecutor {
+    get
+  }
+}
+final public class NPSessionManager : @unchecked Swift::Sendable {
+  public static let keyGuestId: Swift::String
+  public static let keyUser: Swift::String
+  public init(api: NicePlaySDK::NPAPI, store: any NicePlaySDK::NPStore)
+  final public var currentUser: NicePlaySDK::NPUser? {
+    get
+  }
+  final public var guestId: Swift::String {
+    get
+  }
+  final public func cachedUser() -> NicePlaySDK::NPUser?
+  final public func autoLogin() async throws -> NicePlaySDK::NPUser?
+  final public func loginGuest() async throws -> NicePlaySDK::NPUser
+  final public func offlineGuest() -> NicePlaySDK::NPUser
+  final public func acceptQRLogin(_ response: NicePlaySDK::NPQRPoll, expectedToken: Swift::String?) throws -> NicePlaySDK::NPUser
+  final public func loginThird(_ credential: NicePlaySDK::NPCredential) async throws -> NicePlaySDK::NPUser
+  final public func syncOffline() async -> NicePlaySDK::NPUser?
+  final public func bind(_ credential: NicePlaySDK::NPCredential) async throws -> NicePlaySDK::NPBindResult
+  final public func unbind(authType: Swift::String) async throws -> NicePlaySDK::NPUser
+  final public func switchAccount(switchTicket: Swift::String) async throws -> NicePlaySDK::NPUser
+  final public func logout() async
+  @discardableResult
+  final public func deleteAccount() async throws -> NicePlaySDK::NPDeleteResult
+  final public func cancelDeleteAccount() async throws -> NicePlaySDK::NPUser
+  final public func observeSessionRejection(_ handler: @escaping (NicePlaySDK::NPError, NicePlaySDK::NPUser) -> Swift::Void)
+  final public func onTokenInvalid(ifMatching rejected: NicePlaySDK::NPUser) -> Swift::Bool
+  final public func onTokenInvalid()
+  @objc deinit
+}
+public enum NPSigner {
+  public static func sign(method: Swift::String, path: Swift::String, appId: Swift::String, timestamp: Swift::String, nonce: Swift::String, body: Foundation::Data, key: Swift::String) -> Swift::String
+  public static func sha256Hex(_ data: Foundation::Data) -> Swift::String
+}
+@_hasMissingDesignatedInitializers final public class NPStartupDiagnostics : @unchecked Swift::Sendable {
+  final public func refreshPolicy(_ policy: NicePlaySDK::NPPurposePolicy?)
+  final public func authorize(player: Swift::String, policy: NicePlaySDK::NPPurposePolicy, explicit: Swift::Bool)
+  final public func suspend()
+  final public func clear()
+  @objc deinit
+}
+public struct NPStorageScope : Swift::Equatable {
+  public let appId: Swift::String
+  public let baseURL: Swift::String
+  public let digest: Swift::String
+  public var defaultsPrefix: Swift::String {
+    get
+  }
+  public var keychainService: Swift::String {
+    get
+  }
+  public init?(appId: Swift::String, baseURL: Swift::String)
+  public func cachedConfig(_ json: Swift::String?) -> NicePlaySDK::NPInitConfig?
+  public func installationId(in store: any NicePlaySDK::NPStore) -> Swift::String
+  public static func == (a: NicePlaySDK::NPStorageScope, b: NicePlaySDK::NPStorageScope) -> Swift::Bool
+}
+@_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class NPConsentUpdate {
+  @_Concurrency::MainActor public static func run(timeout: Swift::UInt64 = 8_000_000_000, operation: @escaping @_Concurrency::MainActor () async throws -> Swift::Void) async -> Swift::Bool
+  @objc deinit
+}
+public struct NPAnalyticsConsent {
+  public var firebase: Swift::Bool {
+    get
+  }
+  public var adjust: Swift::Bool {
+    get
+  }
+  public var diagnostics: Swift::Bool {
+    get
+  }
+  public init(cachedPlayer: Swift::String?)
+  public mutating func set(firebase: Swift::Bool, adjust: Swift::Bool)
+  public mutating func set(firebase: Swift::Bool, adjust: Swift::Bool, diagnostics: Swift::Bool)
+  public mutating func configure(agreementVersion: Swift::Int)
+  @discardableResult
+  public mutating func selectPlayer(_ player: Swift::String?) -> Swift::Bool
+  public func matches(_ player: Swift::String?) -> Swift::Bool
+}
+public struct NPStartupPolicy {
+  public let canRequestAds: Swift::Bool
+  public let firebase: Swift::Bool
+  public let diagnostics: Swift::Bool
+  public let adjust: Swift::Bool
+  public let forwardTCF: Swift::Bool
+  public let trackingPurposeAllowed: Swift::Bool
+  public static let hasAdMobAppID: Swift::Bool
+  public init(started: Swift::Bool, agreementAccepted: Swift::Bool, umpRequired: Swift::Bool, umpUpdated: Swift::Bool, umpCanRequestAds: Swift::Bool, trackingAuthorized: Swift::Bool, firebaseConsent: Swift::Bool, adjustConsent: Swift::Bool)
+  public init(started: Swift::Bool, agreementAccepted: Swift::Bool, umpRequired: Swift::Bool, umpUpdated: Swift::Bool, umpCanRequestAds: Swift::Bool, trackingAuthorized: Swift::Bool, firebaseConsent: Swift::Bool, adjustConsent: Swift::Bool, diagnosticsConsent: Swift::Bool)
+  public func canPromptTracking(enabled: Swift::Bool, configured: Swift::Bool, foreground: Swift::Bool, undecided: Swift::Bool, busy: Swift::Bool, usage: Swift::String?) -> Swift::Bool
+}
+public enum NPFirebasePolicy {
+  public static let disabledKeys: [Swift::String]
+  public static func validDefaults(_ fields: [Swift::String : Any]) -> Swift::Bool
+  public static func consent(_ analytics: Swift::Bool) -> [Swift::String : Swift::String]
+  public static func basicParameters(_ event: Swift::String, _ values: [Swift::String : Swift::String]) -> [Swift::String : Swift::String]?
+}
+public protocol NPStore : AnyObject {
+  func string(_ key: Swift::String) -> Swift::String?
+  func set(_ key: Swift::String, _ value: Swift::String?)
+}
+extension NicePlaySDK::NPStore {
+  public func int64(_ key: Swift::String, default defaultValue: Swift::Int64 = 0) -> Swift::Int64
+  public func set(_ key: Swift::String, int64 value: Swift::Int64)
+}
+final public class NPMemoryStore : NicePlaySDK::NPStore {
+  public init()
+  final public func string(_ key: Swift::String) -> Swift::String?
+  final public func set(_ key: Swift::String, _ value: Swift::String?)
+  @objc deinit
+}
+final public class NPDefaultsStore : NicePlaySDK::NPStore {
+  public init(defaults: Foundation::UserDefaults = .standard, prefix: Swift::String = "niceplay.")
+  final public func string(_ key: Swift::String) -> Swift::String?
+  final public func set(_ key: Swift::String, _ value: Swift::String?)
+  @objc deinit
+}
+public typealias NPClock = () -> Swift::Int64
+public let npSystemClock: () -> Swift::Int64
+final public class NPRequestTrace : @unchecked Swift::Sendable {
+  public init()
+  final public var id: Swift::String {
+    get
+  }
+  @objc deinit
+}
+public struct NPSupportInfo : Swift::Equatable, Swift::Sendable {
+  public let traceId: Swift::String
+  public let stage: Swift::String
+  public let code: Swift::String
+  public let timeMs: Swift::Int64
+  public let requested: Swift::Int
+  public let priced: Swift::Int
+  public let retryable: Swift::Bool
+  public var summary: Swift::String {
+    get
+  }
+  public var storeSummary: Swift::String {
+    get
+  }
+  public static func == (a: NicePlaySDK::NPSupportInfo, b: NicePlaySDK::NPSupportInfo) -> Swift::Bool
+}
+public enum NPSupportStage : Swift::String, Swift::Sendable {
+  case initialization
+  case login
+  case products
+  case storeQuery
+  case purchase
+  case create
+  case verify
+  case status
+  case ads
+  case opsConsent
+  case opsTicket
+  case opsUpload
+  public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    get
+  }
+}
+public enum NPSupportCode : Swift::Sendable {
+  case ok, partial, noPrice, noProducts, missingId, invalidConfig, missingAdMobId, appIdMismatch
+  case missingForcedAds, umpUnavailable, pending, cancelled, sdk(Swift::Int), billing(Swift::Int)
+}
+final public class NPSupport : @unchecked Swift::Sendable {
+  public init(clock: @escaping NicePlaySDK::NPClock = npSystemClock)
+  final public var latest: NicePlaySDK::NPSupportInfo? {
+    get
+  }
+  final public func clear()
+  @discardableResult
+  final public func record(_ stage: NicePlaySDK::NPSupportStage, code: NicePlaySDK::NPSupportCode, traceId: Swift::String? = nil, requested: Swift::Int = 0, priced: Swift::Int = 0, retryable: Swift::Bool = false) -> NicePlaySDK::NPSupportInfo
+  @discardableResult
+  final public func storeResult(traceId: Swift::String, requested: Swift::Int, priced: Swift::Int, configured: Swift::Int, error: Swift::Int? = nil) -> NicePlaySDK::NPSupportInfo
+  @objc deinit
+}
+public struct NPHTTPRequest {
+  public let method: Swift::String
+  public let url: Swift::String
+  public let headers: [Swift::String : Swift::String]
+  public let body: Foundation::Data?
+}
+public struct NPHTTPResponse {
+  public let status: Swift::Int
+  public let body: Foundation::Data
+  public init(status: Swift::Int, body: Foundation::Data)
+}
+public protocol NPTransport {
+  func execute(_ request: NicePlaySDK::NPHTTPRequest) async throws -> NicePlaySDK::NPHTTPResponse
+}
+final public class NPURLSessionTransport : NicePlaySDK::NPTransport {
+  public init(timeout: Foundation::TimeInterval = 15, rejectRedirects: Swift::Bool = false)
+  final public func execute(_ request: NicePlaySDK::NPHTTPRequest) async throws -> NicePlaySDK::NPHTTPResponse
+  @objc deinit
+}
+public struct NicePlayOptions {
+  public var baseURL: Swift::String
+  public var appId: Swift::String
+  public var appKey: Swift::String
+  public var adjustSandbox: Swift::Bool
+  public var region: Swift::String
+  public var language: Swift::String
+  public var requireExplicitConsent: Swift::Bool
+  public var googleClientID: Swift::String
+  public var autoGuestLogin: Swift::Bool
+  public var debug: Swift::Bool
+  public init(baseURL: Swift::String, appId: Swift::String, appKey: Swift::String)
+}
+public struct NPBindOutcome {
+  public let bound: Swift::Bool
+  public let conflictUserId: Swift::String
+  public let switchTicket: Swift::String
+}
+public struct NPRewardResult {
+  public let rewarded: Swift::Bool
+  public let rewardId: Swift::String
+  public let rewardItem: Swift::String
+  public let rewardAmount: Swift::Int
+}
+public struct NPAdEvent {
+  public static let formatBanner: Swift::String
+  public static let formatAppOpen: Swift::String
+  public static let formatRewarded: Swift::String
+  public static let formatInterstitial: Swift::String
+  public static let loaded: Swift::String
+  public static let loadFailed: Swift::String
+  public static let shown: Swift::String
+  public static let showFailed: Swift::String
+  public static let rewarded: Swift::String
+  public static let closed: Swift::String
+  public let format: Swift::String
+  public let event: Swift::String
+  public let placement: Swift::String
+}
+@_Concurrency::MainActor public enum NicePlay {
+  @_Concurrency::MainActor public static var latestSupport: NicePlaySDK::NPSupportInfo? {
+    get
+  }
+  @discardableResult
+  @_Concurrency::MainActor public static func copySupportId() -> Swift::Bool
+  @_Concurrency::MainActor public static var ops: NicePlaySDK::NPOps! {
+    get
+  }
+  @_Concurrency::MainActor public static var pay: NicePlaySDK::NPPay! {
+    get
+  }
+  @_Concurrency::MainActor public static var ads: NicePlaySDK::NPAds! {
+    get
+  }
+  @_Concurrency::MainActor public static var features: NicePlaySDK::NPFeatures! {
+    get
+  }
+  @_Concurrency::MainActor public static var qr: NicePlaySDK::NPQRLogin! {
+    get
+  }
+  @_Concurrency::MainActor public static var privacy: NicePlaySDK::NPPrivacy! {
+    get
+  }
+  @_Concurrency::MainActor public static var analytics: NicePlaySDK::NPAnalytics! {
+    get
+  }
+  @_Concurrency::MainActor public static var initConfig: NicePlaySDK::NPInitConfig {
+    get
+  }
+  @_Concurrency::MainActor public static var onLogin: ((NicePlaySDK::NPUser) -> Swift::Void)?
+  @_Concurrency::MainActor public static var onBindingsChanged: ((NicePlaySDK::NPUser) -> Swift::Void)?
+  @_Concurrency::MainActor public static var onLogout: (() -> Swift::Void)?
+  @_Concurrency::MainActor public static var currentUser: NicePlaySDK::NPUser? {
+    get
+  }
+  @_Concurrency::MainActor public static var guestId: Swift::String {
+    get
+  }
+  @discardableResult
+  @_Concurrency::MainActor public static func prepareFirebaseForStartup() -> Swift::Bool
+  @_Concurrency::MainActor public static func setLanguage(_ language: Swift::String)
+  @discardableResult
+  @_Concurrency::MainActor public static func initialize(_ options: NicePlaySDK::NicePlayOptions, application: UIKit::UIApplication? = nil, launchOptions: [UIKit::UIApplication.UIKit::LaunchOptionsKey : Any]? = nil) -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor public static func application(_ application: UIKit::UIApplication? = nil, open url: Foundation::URL, options: [UIKit::UIApplication.UIKit::OpenURLOptionsKey : Any] = [:]) -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor public static func start(from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPInitConfig
+  @discardableResult
+  @_Concurrency::MainActor public static func login(from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPUser
+  @discardableResult
+  @_Concurrency::MainActor public static func showLogin(from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPUser
+  @discardableResult
+  @_Concurrency::MainActor public static func loginGuest() async throws -> NicePlaySDK::NPUser
+  @discardableResult
+  @_Concurrency::MainActor public static func login(with authType: Swift::String, from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPUser
+  @_Concurrency::MainActor public static func bind(_ authType: Swift::String, from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPBindOutcome
+  @discardableResult
+  @_Concurrency::MainActor public static func switchAccount(switchTicket: Swift::String) async throws -> NicePlaySDK::NPUser
+  @discardableResult
+  @_Concurrency::MainActor public static func unbind(_ authType: Swift::String) async throws -> NicePlaySDK::NPUser
+  @_Concurrency::MainActor public static func logout() async
+  @discardableResult
+  @_Concurrency::MainActor public static func deleteAccount() async throws -> NicePlaySDK::NPDeleteResult
+  @discardableResult
+  @_Concurrency::MainActor public static func cancelAccountDeletion() async throws -> NicePlaySDK::NPUser
+  @_Concurrency::MainActor public static func showAccountCenter(from presenter: UIKit::UIViewController? = nil)
+  @_Concurrency::MainActor public static func reportRole(_ event: Swift::String, role: NicePlaySDK::NPRole) async throws
+  @discardableResult
+  @_Concurrency::MainActor public static func openAppSettings() -> Swift::Bool
+  @discardableResult
+  @_Concurrency::MainActor public static func requestReview() -> Swift::Bool
+  @_Concurrency::MainActor public static func notices() async throws -> [NicePlaySDK::NPNotice]
+  @_Concurrency::MainActor public static func redeemGift(code: Swift::String) async throws -> NicePlaySDK::NPGiftResult
+  @_Concurrency::MainActor public static func reportError(code: Swift::String, message: Swift::String, detail: Swift::String? = nil)
+}
+@_Concurrency::MainActor public enum NicePlayBridge {
+  public typealias ResultHandler = (_ requestId: Swift::Int32, _ code: Swift::Int32, _ payload: Swift::String) -> Swift::Void
+  public typealias EventHandler = (_ name: Swift::String, _ payload: Swift::String) -> Swift::Void
+  @_Concurrency::MainActor public static func setHandlers(onResult: NicePlaySDK::NicePlayBridge.NicePlaySDK::ResultHandler?, onEvent: NicePlaySDK::NicePlayBridge.NicePlaySDK::EventHandler?)
+  @_Concurrency::MainActor public static func initialize(optionsJson: Swift::String)
+  @_Concurrency::MainActor public static func query(_ method: Swift::String, argsJson: Swift::String?) -> Swift::String
+  @_Concurrency::MainActor public static func invoke(requestId id: Swift::Int32, method: Swift::String, argsJson: Swift::String?)
+}
+@_cdecl("np_bridge_set_callbacks")
+public func np_bridge_set_callbacks(_ onResult: (@convention(c) (Swift::Int32, Swift::Int32, Swift::UnsafePointer<Swift::CChar>?) -> Swift::Void)?, _ onEvent: (@convention(c) (Swift::UnsafePointer<Swift::CChar>?, Swift::UnsafePointer<Swift::CChar>?) -> Swift::Void)?)
+@_cdecl("np_bridge_init")
+public func np_bridge_init(_ optionsJson: Swift::UnsafePointer<Swift::CChar>?)
+@_cdecl("np_bridge_invoke")
+public func np_bridge_invoke(_ requestId: Swift::Int32, _ method: Swift::UnsafePointer<Swift::CChar>?, _ argsJson: Swift::UnsafePointer<Swift::CChar>?)
+@_cdecl("np_bridge_query")
+public func np_bridge_query(_ method: Swift::UnsafePointer<Swift::CChar>?, _ argsJson: Swift::UnsafePointer<Swift::CChar>?) -> Swift::UnsafeMutablePointer<Swift::CChar>?
+extension NicePlaySDK::NPAdPolicy.NicePlaySDK::Block : Swift::Equatable {}
+extension NicePlaySDK::NPAdPolicy.NicePlaySDK::Block : Swift::Hashable {}
+extension NicePlaySDK::NPAdPolicy.NicePlaySDK::Block : Swift::RawRepresentable {}
+extension NicePlaySDK::NPAdjustPolicy.NicePlaySDK::Purchase : Swift::Equatable {}
+extension NicePlaySDK::NPAdjustPolicy.NicePlaySDK::Purchase : Swift::Hashable {}
+extension NicePlaySDK::NPAdjustPolicy.NicePlaySDK::Purchase : Swift::RawRepresentable {}
+extension NicePlaySDK::NPAds : Swift::Sendable {}
+extension NicePlaySDK::NPAnalytics : Swift::Sendable {}
+extension NicePlaySDK::NPFeatures : Swift::Sendable {}
+extension NicePlaySDK::NPWebPage : Swift::Equatable {}
+extension NicePlaySDK::NPWebPage : Swift::Hashable {}
+extension NicePlaySDK::NPWebPage : Swift::RawRepresentable {}
+extension NicePlaySDK::NPShareType : Swift::Equatable {}
+extension NicePlaySDK::NPShareType : Swift::Hashable {}
+extension NicePlaySDK::NPShareType : Swift::RawRepresentable {}
+extension NicePlaySDK::NPShareStatus : Swift::Equatable {}
+extension NicePlaySDK::NPShareStatus : Swift::Hashable {}
+extension NicePlaySDK::NPShareStatus : Swift::RawRepresentable {}
+extension NicePlaySDK::NPQRStatus : Swift::Equatable {}
+extension NicePlaySDK::NPQRStatus : Swift::Hashable {}
+extension NicePlaySDK::NPQRStatus : Swift::RawRepresentable {}
+extension NicePlaySDK::NPOps : Swift::Sendable {}
+extension NicePlaySDK::NPPay : Swift::Sendable {}
+extension NicePlaySDK::NPPrivacy : Swift::Sendable {}
+extension NicePlaySDK::NPPurchaseRules.NicePlaySDK::Next : Swift::Equatable {}
+extension NicePlaySDK::NPPurchaseRules.NicePlaySDK::Next : Swift::Hashable {}
+extension NicePlaySDK::NPDataPurpose : Swift::Equatable {}
+extension NicePlaySDK::NPDataPurpose : Swift::Hashable {}
+extension NicePlaySDK::NPDataPurpose : Swift::RawRepresentable {}
+extension NicePlaySDK::NPPurposePolicy.NicePlaySDK::Rule : Swift::Equatable {}
+extension NicePlaySDK::NPPurposePolicy.NicePlaySDK::Rule : Swift::Hashable {}
+extension NicePlaySDK::NPPurposePolicy.NicePlaySDK::Rule : Swift::RawRepresentable {}
+extension NicePlaySDK::NPQRLogin : Swift::Sendable {}
+extension NicePlaySDK::NPConsentUpdate : Swift::Sendable {}
+extension NicePlaySDK::NPSupportStage : Swift::Equatable {}
+extension NicePlaySDK::NPSupportStage : Swift::Hashable {}
+extension NicePlaySDK::NPSupportStage : Swift::RawRepresentable {}
+extension NicePlaySDK::NicePlay : Swift::Sendable {}
+extension NicePlaySDK::NicePlayBridge : Swift::Sendable {}
