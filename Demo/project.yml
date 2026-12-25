@@ -1,0 +1,65 @@
+# 示例应用的工程描述。仓库里不放 .xcodeproj，在 Mac 上用 XcodeGen 生成：
+#   brew install xcodegen && cd niceplay-ios/Demo && xcodegen && open NicePlayDemo.xcodeproj
+name: NicePlayDemo
+options:
+  bundleIdPrefix: com.niceplay
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  NicePlay:
+    path: ..
+targets:
+  NicePlayDemo:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: NicePlay
+        product: NicePlaySDK
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.runeplay.e2e
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Sources/Demo.entitlements
+        # 换成自己的开发团队后才能装到真机
+        DEVELOPMENT_TEAM: ""
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: NicePlay Demo
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # 下面是各渠道要求写在 Info.plist 里的配置，示例用的都是占位值，接入时换成自己的
+        # AdMob 应用 ID（这里是 Google 公开的测试 ID）
+        GADApplicationIdentifier: ca-app-pub-3940256099942544~1458002511
+        GADDelayAppMeasurementInit: true
+        FIREBASE_ANALYTICS_COLLECTION_ENABLED: false
+        FirebaseCrashlyticsCollectionEnabled: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_STORAGE: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_USER_DATA: false
+        GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS: false
+        GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED: false
+        FirebaseAutomaticScreenReportingEnabled: false
+        GOOGLE_ANALYTICS_REGISTRATION_WITH_AD_NETWORK_ENABLED: false
+        FacebookAutoLogAppEventsEnabled: false
+        FacebookAdvertiserIDCollectionEnabled: false
+        NSUserTrackingUsageDescription: We use tracking to measure which ads led to installs and purchases.
+        # Facebook：应用编号、客户端令牌
+        FacebookAppID: "1915583052962062"
+        FacebookClientToken: "76a787598b451e0b37fcab0b20c98c67"
+        FacebookDisplayName: NicePlay Demo
+        # TikTok：客户端 Key
+        TikTokClientKey: "sbawlxg9hiewq0ltsn"
+        LSApplicationQueriesSchemes: [fbapi, fbauth2, fb-messenger-share-api, tiktokopensdk, tiktoksharesdk, snssdk1180, snssdk1233]
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              # Google：iOS 客户端 ID 倒过来写
+              - com.googleusercontent.apps.982113317897-o8cegvujorbq50oe7s2gkgp7hg8jj70c
+              # Facebook：fb + 应用编号
+              - fb1915583052962062
+              # TikTok：客户端 Key
+              - sbawlxg9hiewq0ltsn

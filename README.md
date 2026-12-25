@@ -1,19 +1,9 @@
 # NicePlay iOS SDK
 
-This repository distributes the prebuilt NicePlay iOS SDK as an XCFramework.
+This repository distributes NicePlaySDK through Swift Package Manager.
 
-## Swift Package Manager
+## Integration
 
-In Xcode, choose File > Add Package Dependencies and enter:
+In Xcode, choose File > Add Package Dependencies and enter `https://github.com/HzNaiWan/NicePlay-iOS`. Select product `NicePlaySDK` and use version `0.3.12`.
 
-https://github.com/HzNaiWan/NicePlay-iOS.git
-
-Select the NicePlaySDK product and choose a tagged version.
-
-## CocoaPods
-
-pod 'NicePlaySDK', :git => 'https://github.com/HzNaiWan/NicePlay-iOS.git', :tag => '0.3.12'
-
-The package requires iOS 15 or later.
-
-This repository contains binary delivery files only. SDK source code and release tooling remain in the main NicePlay repository.
+The package includes the iOS device and simulator XCFramework, resolved dependency versions, privacy resources, and a Demo project. CocoaPods is not supported.
