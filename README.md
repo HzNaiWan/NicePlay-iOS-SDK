@@ -258,6 +258,32 @@ NicePlay.onLogin = { user in
 }
 ```
 
+### 5.7 第三方登录回调
+
+第三方登录完成后，需要将回调 URL 转发给 SDK。
+
+UIKit 项目在 `AppDelegate` 中调用：
+
+```swift
+func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+) -> Bool {
+    NicePlay.application(app, open: url, options: options)
+}
+```
+
+SwiftUI 项目在 App 根视图中调用：
+
+```swift
+.onOpenURL { url in
+    _ = NicePlay.application(open: url)
+}
+```
+
+如果未转发回调 URL，Google、Facebook 或 TikTok 登录可能无法完成。
+
 ## 6. 登出
 
 ```swift
