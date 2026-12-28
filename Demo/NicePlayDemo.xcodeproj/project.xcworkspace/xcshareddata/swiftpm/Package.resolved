@@ -95,8 +95,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/adjust/ios_sdk.git",
       "state" : {
-        "revision" : "1264aa8a74f47a5eb2b8de99d2ed47f1d5bfff17",
-        "version" : "5.8.2"
+        "revision" : "8f51ac921d4074267b13df620821aa3a2409e256",
+        "version" : "5.9.0"
       }
     },
     {

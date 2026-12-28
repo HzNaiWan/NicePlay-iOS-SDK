@@ -1241,6 +1241,12 @@ public struct NPAdEvent {
   @_Concurrency::MainActor public static var guestId: Swift::String {
     get
   }
+  @_Concurrency::MainActor public static var isReady: Swift::Bool {
+    get
+  }
+  @_Concurrency::MainActor public static var initializationErrorCode: Swift::Int? {
+    get
+  }
   @discardableResult
   @_Concurrency::MainActor public static func prepareFirebaseForStartup() -> Swift::Bool
   @_Concurrency::MainActor public static func setLanguage(_ language: Swift::String)
@@ -1248,8 +1254,6 @@ public struct NPAdEvent {
   @_Concurrency::MainActor public static func initialize(_ options: NicePlaySDK::NicePlayOptions, application: UIKit::UIApplication? = nil, launchOptions: [UIKit::UIApplication.UIKit::LaunchOptionsKey : Any]? = nil) -> Swift::Bool
   @discardableResult
   @_Concurrency::MainActor public static func application(_ application: UIKit::UIApplication? = nil, open url: Foundation::URL, options: [UIKit::UIApplication.UIKit::OpenURLOptionsKey : Any] = [:]) -> Swift::Bool
-  @discardableResult
-  @_Concurrency::MainActor public static func start(from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPInitConfig
   @discardableResult
   @_Concurrency::MainActor public static func login(from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPUser
   @discardableResult
@@ -1260,7 +1264,7 @@ public struct NPAdEvent {
   @_Concurrency::MainActor public static func login(with authType: Swift::String, from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPUser
   @_Concurrency::MainActor public static func bind(_ authType: Swift::String, from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPBindOutcome
   @discardableResult
-  @_Concurrency::MainActor public static func switchAccount(switchTicket: Swift::String) async throws -> NicePlaySDK::NPUser
+  @_Concurrency::MainActor public static func switchAccount(from presenter: UIKit::UIViewController? = nil) async throws -> NicePlaySDK::NPUser
   @discardableResult
   @_Concurrency::MainActor public static func unbind(_ authType: Swift::String) async throws -> NicePlaySDK::NPUser
   @_Concurrency::MainActor public static func logout() async

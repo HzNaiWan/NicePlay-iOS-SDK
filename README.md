@@ -1,9 +1,9 @@
 # NicePlay iOS SDK 接入文档
 
-版本：0.3.12
-平台：iOS 15+
-语言：Swift 5+
-更新时间：2026-12-25
+版本：0.3.13  
+平台：iOS 15+  
+语言：Swift 5+  
+更新时间：2026-12-26
 
 ## 1. 接入前准备
 
@@ -152,50 +152,31 @@ applinks:api.niceplay.net
 </array>
 ```
 
-## 3. 初始化
-
-在应用启动时调用一次 `NicePlay.initialize`。建议放在 `AppDelegate.application(_:didFinishLaunchingWithOptions:)` 中。初始化成功后才能调用 `start` 和登录接口。
+## 4. 初始化
 
 ```swift
-import UIKit
-import NicePlaySDK
+var options = NicePlayOptions(
+    baseURL: "https://api.niceplay.net",
+    appId: "YOUR_APP_ID",
+    appKey: "YOUR_APP_KEY"
+)
+options.googleClientID = "YOUR_GOOGLE_CLIENT_ID"
+options.autoGuestLogin = false
+options.adjustSandbox = true  // 正式包关闭
+options.debug = true          // 正式包关闭
 
-@main
-final class AppDelegate: UIResponder, UIApplicationDelegate {
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
-    ) -> Bool {
-        var options = NicePlayOptions(
-            baseURL: "https://api.niceplay.net",
-            appId: "替换为游戏编号",
-            appKey: "替换为客户端密钥"
-        )
-        options.googleClientID = "YOUR_GOOGLE_CLIENT_ID"
-        options.autoGuestLogin = false
-        options.adjustSandbox = true // 正式包关闭
-        options.debug = true         // 正式包关闭
-
-        guard NicePlay.initialize(
-            options,
-            application: application,
-            launchOptions: launchOptions
-        ) else {
-            return false
-        }
-        return true
-    }
-}
+let success = NicePlay.initialize(options)
+// true 表示初始化成功，false 表示初始化失败
 ```
 
-### 3.1 初始化参数
+### 4.1 参数
 
 | 参数 | 类型 | 是否必填 | 默认值 | 说明 |
 |---|---|---:|---|---|
 | `baseURL` | `String` | 是 | 无 | NicePlay 服务地址 |
 | `appId` | `String` | 是 | 无 | 游戏 App ID |
 | `appKey` | `String` | 是 | 无 | 客户端密钥 |
-| `googleClientID` | `String?` | 条件 | 空 | 使用 Google 登录时必填 |
+| `googleClientID` | `String?` | 是 | 空 | 使用 Google 登录时必填 |
 | `language` | `String` | 否 | 空 | 语言代码，不传则跟随系统 |
 | `region` | `String` | 否 | 空 | 两位国家或地区代码，例如 `CN`、`KR` |
 | `autoGuestLogin` | `Bool` | 否 | `true` | 没有历史会话时是否直接游客登录 |
@@ -203,267 +184,226 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 | `debug` | `Bool` | 否 | `false` | 输出调试日志，正式包关闭 |
 | `requireExplicitConsent` | `Bool` | 否 | `false` | 是否要求玩家逐项选择数据用途 |
 
-## 4. 初始化和登录
-
-初始化和登录流程分为两步：先调用 `NicePlay.initialize`，再在首屏可见后调用 `start` 和 `login`。
+### 4.3 获取初始化状态
 
 ```swift
-final class LoginViewController: UIViewController {
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-
-        NicePlay.onLogin = { [weak self] user in
-            guard let self else { return }
-            self.loginGameServer(
-                userId: user.userId,
-                token: user.token
-            )
-        }
-
-        NicePlay.onLogout = { [weak self] in
-            self?.showLoginPage()
-        }
-
-        NicePlay.onBindingsChanged = { [weak self] user in
-            self?.refreshAccount(user)
-        }
-
-        Task { @MainActor in
-            do {
-                _ = try await NicePlay.start(from: self)
-                _ = try await NicePlay.login(from: self)
-            } catch {
-                self.showRetryButton()
-            }
-        }
-    }
-}
+let ready = NicePlay.isReady
+let errorCode = NicePlay.initializationErrorCode
 ```
 
-### 4.1 `NicePlay.start`
+`isReady` 返回初始化是否成功完成。`initializationErrorCode` 返回初始化错误码，成功或尚未失败时为 `nil`。
+
+## 5. 登录
+
+### 5.1 NPUser
+
+登录成功后返回 `NPUser`，常用字段如下。
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `userId` | `String` | NicePlay 用户 UID |
+| `token` | `String` | 交给游戏服务器验证的登录令牌 |
+| `expireAt` | `Int64` | 登录令牌过期时间，毫秒时间戳 |
+| `authType` | `String` | 本次登录方式，例如 `GUEST`、`APPLE`、`GOOGLE`、`FACEBOOK`、`TIKTOK` |
+| `newUser` | `Bool` | 是否首次创建账号 |
+| `isGuest` | `Bool` | 是否为游客账号，根据绑定列表计算 |
+| `loginReason` | `String` | 登录原因，例如 `AUTO`、`LOGIN`、`SWITCH` |
+| `deleteAt` | `Int64` | 注销冷静期结束时间，0 表示正常账号 |
+| `isDeletionPending` | `Bool` | 是否处于注销冷静期，等价于 `deleteAt > 0` |
+| `binds` | `[NPBind]` / `Array` | 已绑定账号列表，每项包含 `authType`、`nickname`、`avatar` |
+
+在线登录后，游戏服务器必须验证 `userId` 和 `token`，验证通过后再加载存档和进入游戏。
+### 5.2 常规登录
 
 ```swift
-let config: NPInitConfig = try await NicePlay.start(from: presenter)
+let user = try await NicePlay.login(from: presenter)
+// user.userId 是 NicePlay 用户 UID
+// user.token 交给游戏服务器验证
 ```
 
-`NicePlay.initialize` 每个进程调用一次，负责准备 SDK 基础配置。`start` 每次进入游戏时调用一次，负责拉取后台配置，处理必选协议和适用的 UMP 流程。`start` 返回 `NPInitConfig`，也可以通过 `NicePlay.initConfig` 读取最近配置。
+返回 `NPUser`。初始化失败或登录失败时抛出 `NPError`。
 
-网络不可用时，`start` 或登录接口会返回错误。游戏应停留在当前页面并提供重试入口。
+登录策略如下：有历史会话时优先恢复。没有会话且 `autoGuestLogin == true` 时使用游客登录，否则显示登录方式选择界面。
 
-### 4.2 `NicePlay.login`
-
-```swift
-let user: NPUser = try await NicePlay.login(from: presenter)
-```
-
-登录策略如下：
-
-1. 有上一次会话时优先自动恢复。
-2. 没有会话且 `autoGuestLogin == true` 时使用游客登录。
-3. `autoGuestLogin == false` 时显示登录方式选择界面。
-
-`NPUser` 常用字段：
-
-| 字段 | 说明 |
-|---|---|
-| `userId` | NicePlay 用户 UID |
-| `token` | 给游戏服务器校验的登录令牌 |
-| `authType` | 登录方式，例如 `GUEST`、`APPLE`、`GOOGLE` |
-| `newUser` | 是否首次创建账号 |
-| `loginReason` | 登录原因，例如 `AUTO`、`LOGIN`、`SWITCH` |
-| `deleteAt` | 注销冷静期时间，0 表示正常账号 |
-| `binds` | 已绑定的第三方账号列表 |
-
-在线登录后，游戏服务器应调用服务端接口验证 `userId` 和 `token`，验证通过后再加载存档和进服。不要只在客户端判断登录成功。
-
-### 4.3 其他登录接口
+### 5.3 选择登录方式
 
 ```swift
-// 显示 SDK 登录方式选择页
 let user = try await NicePlay.showLogin(from: presenter)
-
-// 游客登录。适用于自定义登录界面
-let guest = try await NicePlay.loginGuest()
-
-// 指定渠道登录
-let appleUser = try await NicePlay.login(with: NPAuthType.apple, from: presenter)
 ```
 
-可用渠道通常包括 `APPLE`、`GOOGLE`、`FACEBOOK` 和 `TIKTOK`，实际以后台下发配置为准。
+参数为可选页面控制器，返回 `NPUser`。
 
-## 5. 回调和账号管理
+### 5.4 游客登录
+
+```swift
+let user = try await NicePlay.loginGuest()
+```
+
+无参数，返回 `NPUser`。
+
+### 5.5 指定渠道登录
+
+```swift
+let user = try await NicePlay.login(with: NPAuthType.apple, from: presenter)
+```
+
+参数为登录渠道和页面控制器，返回 `NPUser`。常用渠道包括 Apple、Google、Facebook 和 TikTok。
+
+### 5.6 登录回调（可选）
+
+`login()` 已经直接返回 `NPUser`，只使用主动登录时不需要设置此回调。该回调适合统一处理自动恢复登录、切换账号和其他登录入口。
 
 ```swift
 NicePlay.onLogin = { user in
     // 登录、自动恢复或切换账号后回调
 }
+```
 
+## 6. 登出
+
+```swift
+await NicePlay.logout()
+```
+
+无参数，无返回值。
+
+登出完成后可通过 `NicePlay.onLogout` 接收回调：
+
+```swift
 NicePlay.onLogout = {
-    // 回到游戏登录页，停止旧账号任务
-}
-
-NicePlay.onBindingsChanged = { user in
-    // 绑定或解除绑定后刷新账号信息
+    // 清理游戏当前账号数据并返回登录页
 }
 ```
 
-常用账号接口：
+## 7. 切换账号
+
+```swift
+let user = try await NicePlay.switchAccount()
+```
+
+返回 `NPUser`。失败时抛出 `NPError`。
+
+切换账号策略如下：先登出当前账号并触发 `NicePlay.onLogout`，再打开登录方式选择页。登录成功后返回新的 `NPUser`，并触发 `NicePlay.onLogin`。
+
+切换账号和登出的区别：登出只退出当前账号，切换账号会退出当前账号后立即打开登录方式选择页。
+
+## 8. 用户中心
+
+用户中心用于管理当前账号，包括查看 UID、绑定账号、解除绑定、登出、注销账号和隐私设置。
 
 ```swift
 NicePlay.showAccountCenter(from: presenter)
-let result = try await NicePlay.bind(
-    NPAuthType.apple,
-    from: presenter
-)
-let user = try await NicePlay.switchAccount(
-    switchTicket: switchTicket
-)
-let user = try await NicePlay.unbind(NPAuthType.apple)
-try await NicePlay.logout()
-let result = try await NicePlay.deleteAccount()
-let user = try await NicePlay.cancelAccountDeletion()
 ```
 
-用户中心已经包含绑定、切换账号、退出登录、注销账号和隐私入口。登录后再打开用户中心。
+参数为可选页面控制器，无返回值。用户中心只能在已登录状态下打开。
 
-## 6. 系统回调
+## 9. 角色上报
 
-UIKit 工程在 `AppDelegate.application(_:open:options:)` 中转发：
+### 9.1 NPRole
 
-```swift
-func application(
-    _ app: UIApplication,
-    open url: URL,
-    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
-) -> Bool {
-    if NicePlay.application(app, open: url, options: options) {
-        return true
-    }
-    return false // 交给游戏自己的路由处理
-}
-```
+角色上报使用 `NPRole`，常用字段如下。
 
-SwiftUI 工程必须在 App 根视图上添加 `onOpenURL`：
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `roleId` | `String` | 角色 ID，必填 |
+| `roleName` | `String?` | 角色名称 |
+| `serverId` | `String?` | 服务器 ID，单服游戏可留空 |
+| `serverName` | `String?` | 服务器名称 |
+| `level` | `Int?` | 角色等级 |
+| `vipLevel` | `Int?` | VIP 等级 |
 
-```swift
-@main
-struct GameApp: App {
-    var body: some Scene {
-        WindowGroup {
-            ContentView()
-                .onOpenURL { url in
-                    _ = NicePlay.application(open: url)
-                }
-        }
-    }
-}
-```
-
-UIKit 工程使用 `AppDelegate`，SceneDelegate 工程使用 `scene(_:openURLContexts:)`。每个回调只转发一次。
-
-## 7. 隐私、ATT 和 UMP
-
-`NicePlay.start` 负责 NicePlay 协议和适用的 UMP 流程。ATT 是 iOS 系统授权，SDK 不会因为 `start` 自动弹出。游戏应在合适的前台场景单独请求：
-
-```swift
-let authorized = await NicePlay.privacy.requestTrackingAuthorization()
-```
-
-需要 ATT 时，`Info.plist` 必须有 `NSUserTrackingUsageDescription`。
-
-隐私设置入口：
-
-```swift
-if NicePlay.privacy.isPrivacyOptionsRequired {
-    await NicePlay.privacy.showPrivacyOptions(from: presenter)
-}
-```
-
-协议和客服链接：
-
-```swift
-NicePlay.privacy.openPrivacyPolicy()
-NicePlay.privacy.openTerms()
-NicePlay.privacy.openSupport()
-```
-
-## 8. 角色上报
-
-角色创建、进入区服、升级和退出时调用 `NicePlay.reportRole`，使用稳定的角色 ID 和真实区服编号。
+角色进入游戏、升级或切换服务器时，调用角色上报接口同步角色信息。
 
 ```swift
 let role = NPRole(
     roleId: "role_10001",
     roleName: "Warrior",
-    serverId: "1",
-    serverName: "S1",
-    level: 12,
+    serverId: "server_1",
+    serverName: "一区",
+    level: 10,
     vipLevel: 2
 )
 
-// 创建角色
-try await NicePlay.reportRole(
-    NPRoleEvent.create,
-    role: role
-)
-
-// 进入游戏，每次进入都上报
-try await NicePlay.reportRole(
-    NPRoleEvent.enter,
-    role: role
-)
-
-// 角色升级后更新等级再上报
-var updatedRole = role
-updatedRole.level = 13
-try await NicePlay.reportRole(
-    NPRoleEvent.levelUp,
-    role: updatedRole
-)
-
-// 退出游戏或返回选角界面
-try await NicePlay.reportRole(
-    NPRoleEvent.exit,
-    role: updatedRole
-)
+try await NicePlay.reportRole("ENTER", role: role)
 ```
 
-`roleId` 必填，最长 64 个字符。单服游戏可以省略 `serverId`。SDK 会记录最近一次角色信息，后续支付未传角色时可自动补充。
+参数为事件名称，例如 `ENTER`、`LEVEL_UP`、EXIT，和角色NPRole
 
-## 9. 支付
+## 10. 支付
+
+### 10.1 查询商品
 
 ```swift
 let products = try await NicePlay.pay.queryProducts()
+```
+
+返回 `[NPProduct]`，包含商品编号、名称、价格、币种和已购买状态。如果游戏已经在固定了商品编号，可以直接调用 purchase，无需调用 queryProducts。
+
+### 10.2 发起支付
+
+```swift
 let request = NPPurchaseRequest(
     productCode: "product_id",
     serverId: 1,
     roleId: "role_10001",
     cpOrderId: "order_10001"
 )
+
 let order = try await NicePlay.pay.purchase(
     request,
     from: presenter
 )
-let pending = try await NicePlay.pay.pendingDeliveries()
-let delivered = try await NicePlay.pay.confirmDelivered(
-    orderId: order.orderId
-)
 ```
 
-## 10. 广告
+参数：
+
+- `productCode`：商品编号，必填
+- `serverId`：服务器编号
+- `roleId`：角色 ID
+- `cpOrderId`：游戏服订单号
+
+返回 `NPOrder`，包含 `orderId`、商品信息、支付状态和发货标记。请保存 `orderId` 并由游戏服务器完成订单校验。
+
+### 10.2.1  NPOrder
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `orderId` | `String` | NicePlay 订单号 |
+| `productCode` | `String` | 商品编号 |
+| `productType` | `Int` | 商品类型 |
+| `payChannel` | `String` | 支付渠道 |
+| `status` | `Int` | 订单状态：1 待支付，2 已支付，3 已关闭，4 已退款 |
+| `deliveryMode` | `Int` | 发货模式 |
+| `deliveryStatus` | `Int` | 发货状态 |
+| `needClientDeliver` | `Bool` | 是否需要客户端发货 |
+| `sandbox` | `Bool` | 是否为沙盒订单 |
+| `paidAmount` | `Double?` | 支付金额 |
+| `paidCurrency` | `String` | 支付币种 |
+| `cpOrderId` | `String` | 游戏服订单号 |
+| `extra` | `String` | 扩展信息 |
+| `isPaid` | `Bool` | 是否已支付，等价于 `status == 2` |
+
+### 10.3 恢复购买
 
 ```swift
-let result = try await NicePlay.ads.showRewarded(
-    placement: "revive",
-    from: presenter
-)
-let status = try await NicePlay.ads.confirmReward(
-    rewardId: result.rewardId
-)
-let shown = await NicePlay.ads.showInterstitial(
-    placement: "home",
-    from: presenter
+let orders = try await NicePlay.pay.restorePurchases()
+let recovered = try await NicePlay.pay.recoverPurchases()
+```
+
+返回 `[NPOrder]`。`restorePurchases` 恢复 App Store 交易，`recoverPurchases` 重新校验历史订单。
+
+### 10.4 查询待处理订单
+
+```swift
+let pending = try await NicePlay.pay.pendingDeliveries()
+```
+
+返回待处理的 `[NPOrder]`。应用启动或登录成功后可以调用，用于处理未完成的客户端发货订单。
+
+### 10.5 确认发货
+
+```swift
+let order = try await NicePlay.pay.confirmDelivered(
+    orderId: orderId
 )
 ```
 
-只有在 `confirmReward` 返回已验证状态后才发放奖励。广告和 UMP 需要按文档配置 `GADApplicationIdentifier` 等 `Info.plist` 项。
+参数 `orderId` 为订单编号，返回已确认的 `NPOrder`。只有客户端完成发货后才调用此接口。

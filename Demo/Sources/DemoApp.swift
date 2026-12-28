@@ -73,10 +73,10 @@ final class DemoModel: ObservableObject {
     }
     var state: String {
         switch startup {
-        case .idle: return t("未启动", "Idle")
-        case .starting: return t("启动中", "Starting")
-        case .ready: return t("已就绪", "Ready")
-        case .failed: return t("启动失败", "Failed")
+        case .idle: return t("等待初始化", "Waiting for initialization")
+        case .starting: return t("正在初始化", "Initializing")
+        case .ready: return t("初始化成功", "Initialized")
+        case .failed: return t("初始化失败", "Initialization failed")
         }
     }
     func record(_ results: [NPOrder]) {
@@ -135,26 +135,31 @@ final class DemoModel: ObservableObject {
         add("\(item.stage) \(item.code) • \(item.traceId) • prices \(item.priced)/\(item.requested)")
     }
 
-    func start() {
-        guard startup == .idle || startup == .failed else { return }
-        startup = .starting
-        Task {
-            do {
-                let config = try await NicePlay.start()
-                startup = .ready
-                add("start: game=\(config.gameName)")
-            } catch {
-                startup = .failed
-                add("start failed: \((error as? NPError)?.code.description ?? "unknown")")
-                showSupport()
+    func markInitializing() {
+        if startup == .idle { startup = .starting }
+        Task { @MainActor in
+            while startup == .starting {
+                if NicePlay.isReady {
+                    startup = .ready
+                    add("initialize: ready")
+                    return
+                }
+                if let code = NicePlay.initializationErrorCode {
+                    startup = .failed
+                    add("initialize failed: \(code)")
+                    showSupport()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
     }
 
     func login() {
-        guard startup == .ready else { return }
+        if startup == .idle { startup = .starting }
         run("login") {
             let user = try await NicePlay.login()
+            self.startup = .ready
             return "new=\(user.newUser)"
         }
     }
@@ -223,10 +228,6 @@ struct ContentView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         summary
-                        if model.startup == .failed || model.startup == .idle {
-                            Button(model.startup == .failed ? model.t("重试启动", "Retry start") : model.t("启动 SDK", "Start SDK")) { model.start() }
-                                .buttonStyle(.borderedProminent)
-                        }
                         VStack(spacing: 0) {
                             ForEach(Tool.allCases) { item in
                                 let info = item.info
@@ -240,7 +241,7 @@ struct ContentView: View {
                                         if item == .language { Text(model.language.isEmpty ? model.t("系统", "System") : model.language).font(.footnote).foregroundColor(.secondary) }
                                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundColor(.secondary)
                                     }.padding(.horizontal, 14).frame(minHeight: 50).contentShape(Rectangle())
-                                }.disabled(model.startup != .ready && item != .debug && item != .language)
+                                }
                                 if item != .debug { Divider().padding(.leading, 14) }
                             }
                         }.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
@@ -252,7 +253,7 @@ struct ContentView: View {
             LogPanel(model: model)
         }
         .task(id: scenePhase) {
-            if scenePhase == .active && model.startup == .idle { model.start() }
+            if scenePhase == .active { model.markInitializing() }
         }
     }
 
@@ -339,7 +340,8 @@ private struct ToolPage: View {
             case .language: languages
             case .debug: debug
             }
-        }.navigationBarHidden(false).navigationTitle(t(tool.info.0, tool.info.1)).navigationBarTitleDisplayMode(.inline)
+        }.disabled((tool == .payment || tool == .role) && model.user == nil)
+         .navigationBarHidden(false).navigationTitle(t(tool.info.0, tool.info.1)).navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder private var account: some View {
@@ -352,16 +354,34 @@ private struct ToolPage: View {
         Section {
             Button { model.login() } label: {
                 Text(t("登录", "Login"))
-            }
+            }.disabled(model.user != nil)
             Button {
                 model.run("showLogin") { _ = try await NicePlay.showLogin(); return "Signed in" }
             } label: {
                 Text(t("选择登录方式", "Choose login method"))
-            }
+            }.disabled(model.user != nil)
             Button { NicePlay.showAccountCenter() } label: {
                 Text(t("用户中心", "Account center"))
             }
-        }.disabled(model.startup != .ready)
+            Button {
+                Task {
+                    await NicePlay.logout()
+                    model.user = nil
+                    model.add("logout")
+                }
+            } label: {
+                Text(t("登出", "Logout"))
+            }.disabled(model.user == nil)
+            Button {
+                model.run("switchAccount") {
+                    let user = try await NicePlay.switchAccount()
+                    model.user = user
+                    return "new=\(user.newUser)"
+                }
+            } label: {
+                Text(t("切换账号", "Switch account"))
+            }.disabled(model.user == nil)
+        }
     }
 
     @ViewBuilder private var privacy: some View {
