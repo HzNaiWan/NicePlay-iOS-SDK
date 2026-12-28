@@ -15,7 +15,7 @@
 		163149B4038E15B9B9975DBF /* niceplay-ios */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "niceplay-ios"; path = ..; sourceTree = SOURCE_ROOT; };
 		907ACB0928BC7D4648F54FC8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		BB016BB35E61CA657EC1D54D /* Demo.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Demo.entitlements; sourceTree = "<group>"; };
-		EBB931FEF71598432304DCF2 /* NicePlayDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NicePlayDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EBB931FEF71598432304DCF2 /* NicePlayDemo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = NicePlayDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FDD539E91F1CAE419187DF00 /* DemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -96,6 +96,11 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					75194BB43F44DA251F1E385A = {
+						DevelopmentTeam = "";
+					};
+				};
 			};
 			buildConfigurationList = AF494C474712CF172214BF31 /* Build configuration list for PBXProject "NicePlayDemo" */;
 			developmentRegion = en;
@@ -257,7 +262,7 @@
 				CODE_SIGN_ENTITLEMENTS = Sources/Demo.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WL5XKRBJ7Q;
+				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -278,7 +283,7 @@
 				CODE_SIGN_ENTITLEMENTS = Sources/Demo.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = WL5XKRBJ7Q;
+				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

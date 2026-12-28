@@ -7,7 +7,6 @@ import NicePlaySDK
 /// 示例应用：把 SDK 的每个功能做成一个按钮，下方显示调用结果。
 /// 服务地址、appId、appKey 换成 NICEPLAY 后台“游戏列表”里的值。
 enum DemoConfig {
-    static let baseURL = "https://api.niceplay.net"
     static let appId = "10001"
     static let appKey = "bb6c943fcd3e47cfb1522ae995ca8d5b"
     static let googleClientID = "982113317897-o8cegvujorbq50oe7s2gkgp7hg8jj70c.apps.googleusercontent.com"
@@ -15,7 +14,7 @@ enum DemoConfig {
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        var options = NicePlayOptions(baseURL: DemoConfig.baseURL, appId: DemoConfig.appId, appKey: DemoConfig.appKey)
+        var options = NicePlayOptions(appId: DemoConfig.appId, appKey: DemoConfig.appKey)
         options.googleClientID = DemoConfig.googleClientID
         options.adjustSandbox = true
         options.debug = true
@@ -362,7 +361,7 @@ private struct ToolPage: View {
             }.disabled(model.user != nil)
             Button { NicePlay.showAccountCenter() } label: {
                 Text(t("用户中心", "Account center"))
-            }
+            }.disabled(model.user == nil)
             Button {
                 Task {
                     await NicePlay.logout()
@@ -505,7 +504,7 @@ private struct ToolPage: View {
         Section("SDK") {
             row(t("版本", "Version"), npSDKVersion)
             row("App ID", DemoConfig.appId)
-            row(t("服务地址", "Server"), DemoConfig.baseURL)
+            row(t("服务地址", "Server"), "https://api.niceplay.net")
             row(t("状态", "Status"), model.state)
             row(t("系统", "System"), "iOS " + UIDevice.current.systemVersion)
         }

@@ -1,13 +1,14 @@
 # NicePlay iOS SDK 接入文档
 
-版本：0.3.13  
+版本：0.3.14  
 平台：iOS 15+  
 语言：Swift 5+  
 更新时间：2026-12-26
 
 ## 1. 接入前准备
 
-请向 NicePlay 管理员获取 `baseURL`、`appId` 和 `appKey`。
+请向 NicePlay 管理员获取 `appId` 和 `appKey`。
+
 ## 2. 集成方式
 
 当前交付方式为 Swift Package Manager。
@@ -156,7 +157,6 @@ applinks:api.niceplay.net
 
 ```swift
 var options = NicePlayOptions(
-    baseURL: "https://api.niceplay.net",
     appId: "YOUR_APP_ID",
     appKey: "YOUR_APP_KEY"
 )
@@ -173,7 +173,6 @@ let success = NicePlay.initialize(options)
 
 | 参数 | 类型 | 是否必填 | 默认值 | 说明 |
 |---|---|---:|---|---|
-| `baseURL` | `String` | 是 | 无 | NicePlay 服务地址 |
 | `appId` | `String` | 是 | 无 | 游戏 App ID |
 | `appKey` | `String` | 是 | 无 | 客户端密钥 |
 | `googleClientID` | `String?` | 是 | 空 | 使用 Google 登录时必填 |
@@ -184,7 +183,7 @@ let success = NicePlay.initialize(options)
 | `debug` | `Bool` | 否 | `false` | 输出调试日志，正式包关闭 |
 | `requireExplicitConsent` | `Bool` | 否 | `false` | 是否要求玩家逐项选择数据用途 |
 
-### 4.3 获取初始化状态
+### 4.2 获取初始化状态
 
 ```swift
 let ready = NicePlay.isReady
@@ -198,6 +197,7 @@ let errorCode = NicePlay.initializationErrorCode
 ### 5.1 NPUser
 
 登录成功后返回 `NPUser`，常用字段如下。
+
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `userId` | `String` | NicePlay 用户 UID |
@@ -212,6 +212,7 @@ let errorCode = NicePlay.initializationErrorCode
 | `binds` | `[NPBind]` / `Array` | 已绑定账号列表，每项包含 `authType`、`nickname`、`avatar` |
 
 在线登录后，游戏服务器必须验证 `userId` 和 `token`，验证通过后再加载存档和进入游戏。
+
 ### 5.2 常规登录
 
 ```swift
@@ -352,7 +353,7 @@ let role = NPRole(
 try await NicePlay.reportRole("ENTER", role: role)
 ```
 
-参数为事件名称，例如 `ENTER`、`LEVEL_UP`、EXIT，和角色NPRole
+参数为事件名称和角色对象。事件名称例如 `ENTER`、`LEVEL_UP`、`EXIT`，角色对象为 `NPRole`。
 
 ## 10. 支付
 
@@ -362,7 +363,7 @@ try await NicePlay.reportRole("ENTER", role: role)
 let products = try await NicePlay.pay.queryProducts()
 ```
 
-返回 `[NPProduct]`，包含商品编号、名称、价格、币种和已购买状态。如果游戏已经在固定了商品编号，可以直接调用 purchase，无需调用 queryProducts。
+返回 `[NPProduct]`，包含商品编号、名称、价格、币种和已购买状态。如果游戏已经固定商品编号，可以直接调用 `purchase`，无需调用 `queryProducts`。
 
 ### 10.2 发起支付
 
@@ -389,7 +390,8 @@ let order = try await NicePlay.pay.purchase(
 
 返回 `NPOrder`，包含 `orderId`、商品信息、支付状态和发货标记。请保存 `orderId` 并由游戏服务器完成订单校验。
 
-### 10.2.1  NPOrder
+### 10.2.1 NPOrder
+
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `orderId` | `String` | NicePlay 订单号 |
@@ -422,7 +424,7 @@ let recovered = try await NicePlay.pay.recoverPurchases()
 let pending = try await NicePlay.pay.pendingDeliveries()
 ```
 
-返回待处理的 `[NPOrder]`。应用启动或登录成功后可以调用，用于处理未完成的客户端发货订单。
+返回待处理的 `[NPOrder]`。应用初始化完成或登录成功后可以调用，用于处理未完成的客户端发货订单。
 
 ### 10.5 确认发货
 
