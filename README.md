@@ -1,9 +1,9 @@
 # NicePlay iOS SDK 接入文档
 
-版本：0.3.14  
+版本：0.3.15<br>
 平台：iOS 15+  
 语言：Swift 5+  
-更新时间：2026-12-26
+更新时间：2026-12-31
 
 ## 1. 接入前准备
 
@@ -20,13 +20,15 @@
 https://github.com/HzNaiWan/NicePlay-iOS-SDK.git
 ```
 
-3. 版本规则选择 `Up to Next Major Version`，或选择允许的版本范围。
+3. 版本规则选择 `Exact Version`，输入 `0.3.15`。如需自动更新，可选择 `Up to Next Major Version`。
 4. 选择产品 `NicePlaySDK`，加入应用 Target。
 5. 在需要使用的 Swift 文件中导入：
 
 ```swift
 import NicePlaySDK
 ```
+
+运行仓库中的 Demo 前，先在 `Demo/Sources/DemoApp.swift` 填写游戏参数，并在 Xcode 中配置 Bundle ID、签名及所用渠道的回调。若用 XcodeGen 重新生成工程，请同步修改 `Demo/project.yml`。
 
 ## 3. Info.plist 配置
 
@@ -383,12 +385,14 @@ let order = try await NicePlay.pay.purchase(
 
 参数：
 
-- `productCode`：商品编号，必填
+- `productCode`：商品编号，必填。请与 App Store 商品 ID 保持一致，方便 SDK 识别同一商品的未完成交易。
 - `serverId`：服务器编号
 - `roleId`：角色 ID
 - `cpOrderId`：游戏服订单号
 
-返回 `NPOrder`，包含 `orderId`、商品信息、支付状态和发货标记。请保存 `orderId` 并由游戏服务器完成订单校验。
+返回 `NPOrder`。从 0.3.15 起，`purchase` 成功返回表示 NicePlay 服务端已受理交易。服务端会异步验单，请保存 `orderId`，等待游戏服务器确认到账后刷新道具或权益。
+
+若 StoreKit 中存在同一商品的未完成交易，SDK 会优先处理原交易，本次不会创建新订单。
 
 ### 10.2.1 NPOrder
 
@@ -398,7 +402,7 @@ let order = try await NicePlay.pay.purchase(
 | `productCode` | `String` | 商品编号 |
 | `productType` | `Int` | 商品类型 |
 | `payChannel` | `String` | 支付渠道 |
-| `status` | `Int` | 订单状态：1 待支付，2 已支付，3 已关闭，4 已退款 |
+| `status` | `Int` | 订单状态。异步受理时可能为 0，表示尚无数值状态。1 待支付，2 已支付，3 已关闭，4 已退款 |
 | `deliveryMode` | `Int` | 发货模式 |
 | `deliveryStatus` | `Int` | 发货状态 |
 | `needClientDeliver` | `Bool` | 是否需要客户端发货 |

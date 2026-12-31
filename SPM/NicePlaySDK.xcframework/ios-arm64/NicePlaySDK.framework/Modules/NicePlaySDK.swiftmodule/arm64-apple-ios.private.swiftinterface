@@ -687,6 +687,7 @@ public struct NPOrderTicket {
   public let payUrl: Swift::String
 }
 public struct NPOrder {
+  @_spi(NativeCallbacks) public let accepted: Swift::Bool
   public let orderId: Swift::String
   public let productCode: Swift::String
   public let productType: Swift::Int
@@ -856,8 +857,6 @@ public enum NPPurchaseRules {
   @_spi(NativeCallbacks) public static func checkoutErrorEvent(_ error: NicePlaySDK::NPError, owner: NicePlaySDK::NPUser?, current: NicePlaySDK::NPUser?, token: Swift::String?) -> Swift::String?
   public static func validateBuyer(_ user: NicePlaySDK::NPUser?) throws
   public static func validateBuyer(_ user: NicePlaySDK::NPUser?, guestPayEnabled: Swift::Bool) throws
-  public static func validateSettlement(_ order: NicePlaySDK::NPOrder, expectedOrderId: Swift::String?) throws
-  public static func canFinish(_ order: NicePlaySDK::NPOrder) -> Swift::Bool
   public enum Next {
     case retryLater
     case retryAfterReview

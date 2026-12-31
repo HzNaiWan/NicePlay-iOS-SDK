@@ -5,11 +5,11 @@ import UniformTypeIdentifiers
 import NicePlaySDK
 
 /// 示例应用：把 SDK 的每个功能做成一个按钮，下方显示调用结果。
-/// 服务地址、appId、appKey 换成 NICEPLAY 后台“游戏列表”里的值。
+/// 请填入游戏的 appId、appKey 及已启用渠道的参数。
 enum DemoConfig {
-    static let appId = "10001"
-    static let appKey = "bb6c943fcd3e47cfb1522ae995ca8d5b"
-    static let googleClientID = "982113317897-o8cegvujorbq50oe7s2gkgp7hg8jj70c.apps.googleusercontent.com"
+    static let appId = "YOUR_APP_ID"
+    static let appKey = "YOUR_APP_KEY"
+    static let googleClientID = "YOUR_GOOGLE_CLIENT_ID"
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {

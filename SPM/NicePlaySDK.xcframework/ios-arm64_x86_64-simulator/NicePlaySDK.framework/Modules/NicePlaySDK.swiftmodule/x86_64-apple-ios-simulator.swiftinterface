@@ -830,8 +830,6 @@ final public class NPPreferenceStore {
 public enum NPPurchaseRules {
   public static func validateBuyer(_ user: NicePlaySDK::NPUser?) throws
   public static func validateBuyer(_ user: NicePlaySDK::NPUser?, guestPayEnabled: Swift::Bool) throws
-  public static func validateSettlement(_ order: NicePlaySDK::NPOrder, expectedOrderId: Swift::String?) throws
-  public static func canFinish(_ order: NicePlaySDK::NPOrder) -> Swift::Bool
   public enum Next {
     case retryLater
     case retryAfterReview
